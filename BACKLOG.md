@@ -115,8 +115,22 @@ placeholder or no-op commits.
       `outputs/validation_results.csv`/`validation.png` to match. See the
       new "Watershed peak-distance tuning" subsection under Engineering
       notes in the README.
-- [ ] Add a minimal `Dockerfile` that bundles Tesseract OCR and the Python
+- [x] Add a minimal `Dockerfile` that bundles Tesseract OCR and the Python
       dependencies, so the CLI runs without manual OCR installation.
+      `python:3.11-slim` base + `tesseract-ocr`, `libgl1`, `libglib2.0-0`
+      (the two `opencv-python` needs at import time that the slim base
+      lacks) + `requirements.txt`; `ENTRYPOINT`/`CMD` default to `--demo`,
+      overridable with any `cli.py` arguments. This sandbox's network
+      policy blocks Docker Hub, so `docker build` itself couldn't be run or
+      verified here -- verified instead that the three system packages are
+      already installed on this machine (confirming the apt names resolve)
+      and that `--demo`, a real sample image, and the full pytest suite (86
+      tests) all pass in a fresh venv built from exactly `requirements.txt`.
+      See the new "Docker image" subsection under Engineering notes in the
+      README.
+      - Still needs: someone with Docker Hub access to run one real
+        `docker build` + `docker run` and confirm the image itself builds
+        and starts correctly end-to-end.
 - [ ] Add a `--confidence-threshold` CLI flag that warns (or exits non-zero)
       when scale-bar OCR confidence falls below a user-set bar.
 - [ ] Fix the 5 pre-existing `mypy` errors in `synth.py` (an `Optional`

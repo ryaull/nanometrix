@@ -75,6 +75,15 @@ streamlit run app.py                              # web interface
 python validate.py                                # reproduce the results below
 ```
 
+Alternatively, skip the manual Tesseract install and run from a container
+that already bundles it:
+
+```bash
+docker build -t nanometrix .
+docker run --rm nanometrix                                   # runs --demo
+docker run --rm -v "$PWD/samples:/data" nanometrix /data/sem_au_40nm.png --material Au
+```
+
 As a library:
 
 ```python
@@ -372,6 +381,34 @@ boundary-criterion A/B (global Otsu vs. half-maximum, both at ~39% and ~20%
 coverage, well under the regime this change targets) is unaffected to two
 decimal places and Otsu still wins by the same margin, so neither of the
 README's two existing boundary-criterion tables needed to change.
+
+### Docker image
+
+`Dockerfile` builds a `python:3.11-slim` image with `tesseract-ocr` (the OCR
+engine `pytesseract` wraps) and `libgl1`/`libglib2.0-0` (dynamically linked
+by `opencv-python`'s `cv2` import even in headless use, and absent from the
+slim base) installed alongside `requirements.txt`, so the CLI runs with no
+manual Tesseract install -- the one `pip install` doesn't cover, per
+`CONTRIBUTING.md` step 3. The default `CMD` runs `--demo`; pass any `cli.py`
+arguments to `docker run` to override it, e.g. mounting a directory of real
+micrographs read-only and writing figures back out:
+
+```bash
+docker run --rm -v "$PWD/samples:/data" -v "$PWD/outputs:/app/outputs" \
+    nanometrix /data/sem_au_40nm.png --material Au
+```
+
+This sandbox's network policy blocks pulls from Docker Hub
+(`registry-1.docker.io`), so `docker build` itself could not be run or
+verified here. What was verified directly instead: the exact three system
+packages above are already present on this machine (confirming the apt
+package names resolve and are sufficient -- `libglib2.0-0`, not Ubuntu's
+`libglib2.0-0t64`, matches Debian bookworm, which `python:3.11-slim`
+currently uses) and, in a fresh venv with only `requirements.txt` installed,
+`python cli.py --demo`, `python cli.py samples/sem_au_40nm.png` and the full
+`pytest` suite (86 tests) all pass. Whoever next has Docker Hub access
+should do one real `docker build` + `docker run` to close the loop on the
+build step itself.
 
 ## Possible extensions
 

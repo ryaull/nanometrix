@@ -69,6 +69,12 @@ pixels with a warning instead of crashing. Install it when you need
 nanometre output (which is most real usage). It's also needed to run the
 full test suite — see step 4.
 
+**Alternative: skip this step with Docker.** `docker build -t nanometrix .`
+bundles Tesseract (and `libgl1`/`libglib2.0-0`, which `opencv-python` needs)
+alongside the Python dependencies, so `docker run --rm nanometrix ...` works
+with nothing installed on the host beyond Docker itself. See "Docker image"
+under Engineering notes in the README.
+
 ## 4. Run the test suite
 
 ```bash
