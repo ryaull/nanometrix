@@ -410,6 +410,34 @@ currently uses) and, in a fresh venv with only `requirements.txt` installed,
 should do one real `docker build` + `docker run` to close the loop on the
 build step itself.
 
+### Confidence threshold
+
+`analyze()` already warns, inside `result.report()`, when a scale bar was
+read by OCR at confidence below a fixed 0.45 -- but that warning is only a
+line of text, with no way for an automated caller (CI, a batch job) to act
+on it, and no way to ask for a stricter (or looser) bar than 0.45. The CLI's
+`--confidence-threshold 0-1` flag adds both: for each image whose scale bar
+was read by OCR (as opposed to `--nm-per-px`, or a bar that could not be
+read at all -- neither carries a meaningful *OCR* confidence to compare),
+if its confidence falls below the given value, the CLI prints a message
+naming the image, its confidence and the threshold to stderr, and the whole
+run's exit code becomes 1 -- the same "report it, keep analysing the rest of
+the batch, fail at the end" pattern already used for a corrupt image (see
+"Input validation" above). The two bars are independent: `analyze()`'s own
+0.45 warning still fires regardless of what `--confidence-threshold` is set
+to, or whether it is passed at all.
+
+```bash
+python cli.py samples/ --confidence-threshold 0.6   # fail the run below 0.6
+```
+
+Verified against a real sample rather than a mocked-up confidence value:
+`samples/sem_dense_40nm.png`'s scale bar genuinely reads with split OCR
+votes (deterministically, every run) at confidence 0.56, so
+`--confidence-threshold 0.6` reports and fails on it while
+`--confidence-threshold 0.4` does not, and the cleanly-read samples never
+trip a reasonable threshold. See `tests/test_cli_confidence_threshold.py`.
+
 ## Possible extensions
 
 Swap the classical segmenter for a U-Net or SAM-based one and re-run

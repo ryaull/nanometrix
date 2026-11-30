@@ -131,8 +131,23 @@ placeholder or no-op commits.
       - Still needs: someone with Docker Hub access to run one real
         `docker build` + `docker run` and confirm the image itself builds
         and starts correctly end-to-end.
-- [ ] Add a `--confidence-threshold` CLI flag that warns (or exits non-zero)
+- [x] Add a `--confidence-threshold` CLI flag that warns (or exits non-zero)
       when scale-bar OCR confidence falls below a user-set bar.
+      Added `--confidence-threshold 0-1`: for each image, if its scale bar
+      was read by OCR (not `--nm-per-px`, not unreadable) and its confidence
+      is below the given bar, the CLI prints a message naming the image, the
+      confidence and the bar to stderr and the whole run exits 1 -- same
+      "report it, keep analysing the rest, fail at the end" pattern already
+      used for a corrupt file in a batch. This is separate from (and sits on
+      top of) `analyze()`'s own fixed warning at 0.45, which still fires
+      regardless of this flag; `--confidence-threshold` is for a caller (CI,
+      a batch job) that wants a *scriptable* failure at a bar *they* choose.
+      Verified end-to-end against a real bundled sample
+      (`samples/sem_dense_40nm.png`), whose scale bar genuinely reads with
+      split OCR votes (confidence 0.56, deterministic across runs) rather
+      than a mocked-up value. See the new "Confidence threshold" subsection
+      under Engineering notes in the README, and
+      `tests/test_cli_confidence_threshold.py`.
 - [ ] Fix the 5 pre-existing `mypy` errors in `synth.py` (an `Optional`
       default on a non-optional dataclass field, two assignment-type
       mismatches, and a tuple passed where `cv2.GaussianBlur` wants a

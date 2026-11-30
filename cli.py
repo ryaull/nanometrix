@@ -9,6 +9,7 @@ Examples
     python cli.py samples/ --outdir outputs --output all.json --output-format json
     python cli.py samples/ --outdir outputs --summary batch_summary.csv
     python cli.py micrograph.tif --nm-per-px 0.37     # skip OCR
+    python cli.py samples/ --confidence-threshold 0.6 # fail below 0.6 OCR confidence
     python cli.py --demo                              # generate and analyse
 """
 
@@ -122,6 +123,36 @@ def error_summary_row(name: str, error: str) -> dict:
     return {"image": name, "n_particles": 0, "error": error}
 
 
+def low_confidence_warning(name: str, result: AnalysisResult,
+                           threshold: float | None) -> str | None:
+    """Return a stderr-ready message if `name`'s scale-bar OCR confidence is
+    below the user-supplied --confidence-threshold, else None.
+
+    This is a separate, user-controlled bar on top of the pipeline's own
+    fixed low-confidence warning at 0.45 (see `analyze()`'s docstring) --
+    that one still fires regardless of whether this flag is passed, or what
+    it is set to. `--confidence-threshold` lets a caller who needs a
+    stricter (or looser) bar than 0.45 get a reportable, scriptable failure
+    (non-zero exit) at the bar *they* choose, instead of only a warning line
+    buried in `result.report()`.
+
+    Only an OCR-sourced calibration carries a meaningful confidence:
+    `--nm-per-px` (manual calibration) is trusted outright and fixed at
+    confidence 1.0, and a scale bar that could not be read at all is already
+    covered by its own unconditional warning from `analyze()`.
+    """
+    if threshold is None:
+        return None
+    cal = result.calibration
+    if cal.source != "ocr":
+        return None
+    if cal.confidence >= threshold:
+        return None
+    return (f"{name}: scale-bar OCR confidence {cal.confidence:.2f} is below "
+            f"--confidence-threshold {threshold:.2f} "
+            f"(read '{cal.label_text}')")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         description="Automated nanoparticle size and shape analysis "
@@ -143,6 +174,12 @@ def main(argv=None) -> int:
                          "path -- most useful when analysing a folder")
     ap.add_argument("--nm-per-px", type=float, default=None,
                     help="supply calibration instead of reading the scale bar")
+    ap.add_argument("--confidence-threshold", type=float, default=None,
+                    metavar="0-1",
+                    help="warn, and make the run exit non-zero, when an "
+                         "image's scale-bar OCR confidence falls below this "
+                         "value; unset by default (the pipeline's own fixed "
+                         "low-confidence warning at 0.45 applies either way)")
     ap.add_argument("--material", default=None,
                     choices=sorted(BULK_DENSITY_G_CM3),
                     help="material, used for the specific-surface-area estimate")
@@ -161,6 +198,9 @@ def main(argv=None) -> int:
     ap.add_argument("--no-figures", action="store_true")
     args = ap.parse_args(argv)
 
+    if args.confidence_threshold is not None and not (0.0 <= args.confidence_threshold <= 1.0):
+        ap.error("--confidence-threshold must be between 0.0 and 1.0")
+
     outdir = Path(args.outdir)
     had_error = False
 
@@ -178,6 +218,11 @@ def main(argv=None) -> int:
         demo_df, demo_result = analyse_one(demo, args, outdir)
         frames = [demo_df]
         summary_rows = [image_summary_row(demo.name, demo_result)]
+        warning = low_confidence_warning(demo.name, demo_result,
+                                         args.confidence_threshold)
+        if warning:
+            print(warning, file=sys.stderr)
+            had_error = True
     else:
         if not args.path:
             ap.error("give an image or folder, or use --demo")
@@ -204,6 +249,11 @@ def main(argv=None) -> int:
                 df, result = analyse_one(p, args, outdir)
                 frames.append(df)
                 summary_rows.append(image_summary_row(p.name, result))
+                warning = low_confidence_warning(p.name, result,
+                                                 args.confidence_threshold)
+                if warning:
+                    print(warning, file=sys.stderr)
+                    had_error = True
             except ValueError as exc:
                 print(f"skipping {p.name}: {exc}", file=sys.stderr)
                 had_error = True
