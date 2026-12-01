@@ -148,10 +148,36 @@ placeholder or no-op commits.
       than a mocked-up value. See the new "Confidence threshold" subsection
       under Engineering notes in the README, and
       `tests/test_cli_confidence_threshold.py`.
-- [ ] Fix the 5 pre-existing `mypy` errors in `synth.py` (an `Optional`
+- [x] Fix the 5 pre-existing `mypy` errors in `synth.py` (an `Optional`
       default on a non-optional dataclass field, two assignment-type
       mismatches, and a tuple passed where `cv2.GaussianBlur` wants a
       kernel-size sequence), found while type-checking `metrics.py`/`viz.py`.
+      Retyped `SynthResult.labels` as `np.ndarray | None` (it already defaults
+      to `None` and is checked with `is None`); gave `_place_particles()`'s
+      index array its own name (`kept_idx`) instead of reassigning the
+      `list[int]` variable `kept`; renamed `generate()`'s Gaussian-blur
+      kernel-size variable from `k` to `ksize` (it was shadowing the
+      `for k, v in overrides.items()` loop variable a hundred lines earlier,
+      which pinned `k`'s type to `str`) -- this alone fixed two of the five
+      reported errors; and added an explicit bare `np.ndarray` annotation to
+      `field_`'s first assignment, which had pinned mypy to an overly narrow
+      shape/dtype-parametrised alias that `cv2.GaussianBlur`'s return type
+      then violated. `mypy --ignore-missing-imports --follow-imports=silent
+      nanometrix/` now reports zero issues; full pytest suite (99 tests)
+      still passes, and a manual `generate()` call confirms unchanged
+      runtime output. See the updated "Static typing" section in the README.
+- [ ] Add a `--workers N` flag to `cli.py`'s batch/directory mode to process
+      images in parallel (e.g. `concurrent.futures.ProcessPoolExecutor`),
+      since each image's analysis is currently independent and single-image
+      runtime is dominated by OCR + watershed on larger directories.
+- [ ] Add a round-trip test asserting `--output-format json` output,
+      re-loaded with `pandas.read_json`, matches the CSV path's dtypes and
+      values for the same run (currently only tested independently, not
+      cross-checked against each other).
+- [ ] Add a troubleshooting entry (README + CONTRIBUTING.md) for the most
+      common real-world scale-bar OCR failure mode: a bar whose label text
+      touches or overlaps the bar graphic itself, which Tesseract tends to
+      misread. Include guidance on using `--nm-per-px` as a manual fallback.
 
 When this list empties, add 2-3 new concrete, genuinely useful items here
 (not busywork) before implementing the next one.

@@ -301,13 +301,33 @@ the kind of thing that stops being harmless the next time someone edits the
 surrounding logic. Fixed by making the `is not None` check part of the
 condition itself, so the narrowing is explicit rather than implied.
 
-Running `mypy` over the rest of the package (`nanometrix/`) surfaces five
-pre-existing errors confined to `synth.py` (an `Optional` default on a
-non-optional dataclass field, two assignment-type mismatches, and a tuple
-passed where `cv2.GaussianBlur` wants a kernel-size sequence) -- all in
-synthetic-micrograph generation used for testing and validation, not in the
-measurement path. They're out of scope for this pass; tracked as a backlog
-item.
+Running `mypy` over the rest of the package (`nanometrix/`) originally
+surfaced five pre-existing errors confined to `synth.py`, all now fixed:
+
+- `SynthResult.labels` was declared `np.ndarray` but defaulted to `None`
+  (and is checked with `is None` in the `coverage` property) -- retyped as
+  `np.ndarray | None`.
+- `_place_particles()` reassigned the `list[int]` variable `kept` to the
+  `np.ndarray` returned by `np.asarray(kept, dtype=int)` -- given the ndarray
+  its own name (`kept_idx`) instead of reusing the list's.
+- `generate()` reused the loop variable `k` from
+  `for k, v in overrides.items()` (inferred `str`, since `**overrides` keys
+  are always strings) for the Gaussian-blur kernel size a hundred lines
+  later, which both broke that assignment (`int` into a `str`-typed name)
+  and left `cv2.GaussianBlur` receiving a `tuple[str, str]` where it wants a
+  kernel-size `Sequence[int]` -- renamed to `ksize`, fixing both at once.
+- `field_`'s first assignment (`np.full(..., dtype=np.float64)`) pinned mypy
+  to an overly narrow shape+dtype-parametrised `ndarray` alias, which the
+  later `cv2.GaussianBlur` reassignment (a differently-parametrised return
+  type) then violated -- resolved with an explicit bare `np.ndarray`
+  annotation on the first assignment.
+
+`mypy --ignore-missing-imports --follow-imports=silent nanometrix/` now
+reports zero issues across all 8 source files. None of this changed
+`synth.py`'s runtime behaviour (verified with the existing pytest suite plus
+a manual `generate()` smoke check); it's purely type-checker bookkeeping in
+the synthetic-micrograph generator used for testing and validation, not the
+measurement path.
 
 ### Doctest examples
 

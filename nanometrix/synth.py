@@ -87,7 +87,7 @@ class SynthResult:
     scale_bar_nm: float | None
     scale_bar_px: float | None
     config: SynthConfig
-    labels: np.ndarray = field(default=None, repr=False)  # instance mask, 0 = background
+    labels: np.ndarray | None = field(default=None, repr=False)  # instance mask, 0 = background
 
     @property
     def n_placed(self) -> int:
@@ -223,11 +223,11 @@ def _place_particles(cfg: SynthConfig, diameters_nm: np.ndarray, rng) -> tuple:
                 kept.append(i)
                 break
 
-    kept = np.asarray(kept, dtype=int)
+    kept_idx = np.asarray(kept, dtype=int)
     return (
         np.asarray(centres, dtype=float).reshape(-1, 2),
-        diameters_nm[kept],
-        radii_px[kept],
+        diameters_nm[kept_idx],
+        radii_px[kept_idx],
     )
 
 
@@ -339,7 +339,7 @@ def generate(cfg: SynthConfig | None = None, **overrides) -> SynthResult:
 
     # --- background ------------------------------------------------------
     base = 0.22 if cfg.modality.upper() == "SEM" else 0.80
-    field_ = np.full((cfg.height, cfg.width), base, dtype=np.float64)
+    field_: np.ndarray = np.full((cfg.height, cfg.width), base, dtype=np.float64)
 
     yy, xx = np.mgrid[0 : cfg.height, 0 : cfg.width]
     ny = yy / max(cfg.height - 1, 1)
@@ -389,8 +389,8 @@ def generate(cfg: SynthConfig | None = None, **overrides) -> SynthResult:
 
     if cfg.blur_sigma_px > 0:
         import cv2
-        k = int(2 * np.ceil(3 * cfg.blur_sigma_px) + 1)
-        field_ = cv2.GaussianBlur(field_, (k, k), cfg.blur_sigma_px)
+        ksize = int(2 * np.ceil(3 * cfg.blur_sigma_px) + 1)
+        field_ = cv2.GaussianBlur(field_, (ksize, ksize), cfg.blur_sigma_px)
 
     if cfg.noise_electrons and cfg.noise_electrons > 0:
         # Shot noise: sample counts, then normalise back to a 0-1 scale.
