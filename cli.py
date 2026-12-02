@@ -10,6 +10,7 @@ Examples
     python cli.py samples/ --outdir outputs --summary batch_summary.csv
     python cli.py micrograph.tif --nm-per-px 0.37     # skip OCR
     python cli.py samples/ --confidence-threshold 0.6 # fail below 0.6 OCR confidence
+    python cli.py samples/ --workers 4                # analyse a folder in parallel
     python cli.py --demo                              # generate and analyse
 """
 
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -123,6 +125,75 @@ def error_summary_row(name: str, error: str) -> dict:
     return {"image": name, "n_particles": 0, "error": error}
 
 
+def _process_sequential(
+    files: list[Path], args, outdir: Path,
+) -> tuple[list[pd.DataFrame], list[dict], bool]:
+    """Analyse `files` one at a time in this process.
+
+    An unreadable or corrupt image shouldn't take the whole batch down:
+    report it clearly, skip it, and keep analysing the rest. Returns
+    (per-image particle frames, per-image summary rows, whether anything
+    worth a non-zero exit happened) in the same order as `files`.
+    """
+    frames: list[pd.DataFrame] = []
+    summary_rows: list[dict] = []
+    had_error = False
+    for p in files:
+        try:
+            df, result = analyse_one(p, args, outdir)
+            frames.append(df)
+            summary_rows.append(image_summary_row(p.name, result))
+            warning = low_confidence_warning(p.name, result,
+                                             args.confidence_threshold)
+            if warning:
+                print(warning, file=sys.stderr)
+                had_error = True
+        except ValueError as exc:
+            print(f"skipping {p.name}: {exc}", file=sys.stderr)
+            had_error = True
+            summary_rows.append(error_summary_row(p.name, str(exc)))
+    return frames, summary_rows, had_error
+
+
+def _process_parallel(
+    files: list[Path], args, outdir: Path, workers: int,
+) -> tuple[list[pd.DataFrame], list[dict], bool]:
+    """Same contract as `_process_sequential`, but each image is analysed in
+    its own worker process via `ProcessPoolExecutor`.
+
+    Each image's analysis (OCR, segmentation, measurement, figure saving) is
+    already independent of every other image's, so this is a plain
+    embarrassingly-parallel map over `files` -- the only shared state is the
+    filesystem (each image writes its own `{stem}_*.png`/`.txt` under
+    `outdir`, so concurrent writes never collide).
+
+    Submits all files up front and then resolves futures in `files` order
+    (not completion order), so the returned frames/summary rows line up with
+    `files` exactly like the sequential path -- callers and tests that
+    depend on row order see identical results either way, only faster.
+    """
+    frames: list[pd.DataFrame] = []
+    summary_rows: list[dict] = []
+    had_error = False
+    with ProcessPoolExecutor(max_workers=workers) as executor:
+        futures = [executor.submit(analyse_one, p, args, outdir) for p in files]
+        for p, future in zip(files, futures):
+            try:
+                df, result = future.result()
+                frames.append(df)
+                summary_rows.append(image_summary_row(p.name, result))
+                warning = low_confidence_warning(p.name, result,
+                                                 args.confidence_threshold)
+                if warning:
+                    print(warning, file=sys.stderr)
+                    had_error = True
+            except ValueError as exc:
+                print(f"skipping {p.name}: {exc}", file=sys.stderr)
+                had_error = True
+                summary_rows.append(error_summary_row(p.name, str(exc)))
+    return frames, summary_rows, had_error
+
+
 def low_confidence_warning(name: str, result: AnalysisResult,
                            threshold: float | None) -> str | None:
     """Return a stderr-ready message if `name`'s scale-bar OCR confidence is
@@ -196,10 +267,17 @@ def main(argv=None) -> int:
     ap.add_argument("--refine", action="store_true",
                     help="re-cut boundaries at each particle's half-maximum")
     ap.add_argument("--no-figures", action="store_true")
+    ap.add_argument("--workers", type=int, default=1,
+                    help="analyse up to this many images at once, in "
+                         "separate processes (default: 1, sequential); "
+                         "only applies in folder/multi-file mode, since "
+                         "each image's analysis is independent")
     args = ap.parse_args(argv)
 
     if args.confidence_threshold is not None and not (0.0 <= args.confidence_threshold <= 1.0):
         ap.error("--confidence-threshold must be between 0.0 and 1.0")
+    if args.workers < 1:
+        ap.error("--workers must be at least 1")
 
     outdir = Path(args.outdir)
     had_error = False
@@ -242,22 +320,15 @@ def main(argv=None) -> int:
 
         # An unreadable or corrupt image shouldn't take the whole batch
         # down: report it clearly, skip it, and keep analysing the rest.
-        frames = []
-        summary_rows = []
-        for p in files:
-            try:
-                df, result = analyse_one(p, args, outdir)
-                frames.append(df)
-                summary_rows.append(image_summary_row(p.name, result))
-                warning = low_confidence_warning(p.name, result,
-                                                 args.confidence_threshold)
-                if warning:
-                    print(warning, file=sys.stderr)
-                    had_error = True
-            except ValueError as exc:
-                print(f"skipping {p.name}: {exc}", file=sys.stderr)
-                had_error = True
-                summary_rows.append(error_summary_row(p.name, str(exc)))
+        # --workers > 1 only pays off with more than one file to spread
+        # across processes; otherwise a single file just runs in-process.
+        if args.workers > 1 and len(files) > 1:
+            frames, summary_rows, batch_had_error = _process_parallel(
+                files, args, outdir, args.workers)
+        else:
+            frames, summary_rows, batch_had_error = _process_sequential(
+                files, args, outdir)
+        had_error = had_error or batch_had_error
 
     if args.summary and summary_rows:
         summary_df = pd.DataFrame(summary_rows)

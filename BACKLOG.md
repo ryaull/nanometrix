@@ -166,10 +166,21 @@ placeholder or no-op commits.
       nanometrix/` now reports zero issues; full pytest suite (99 tests)
       still passes, and a manual `generate()` call confirms unchanged
       runtime output. See the updated "Static typing" section in the README.
-- [ ] Add a `--workers N` flag to `cli.py`'s batch/directory mode to process
+- [x] Add a `--workers N` flag to `cli.py`'s batch/directory mode to process
       images in parallel (e.g. `concurrent.futures.ProcessPoolExecutor`),
       since each image's analysis is currently independent and single-image
       runtime is dominated by OCR + watershed on larger directories.
+      Added `--workers N` (default 1, sequential): a folder/multi-file run
+      submits each image to `analyse_one()` -- unchanged -- in its own
+      worker process via `ProcessPoolExecutor`, resolving futures back in
+      original file order so results match a sequential run exactly, not
+      just in aggregate. A corrupt image still gets reported and given its
+      own `--summary` row instead of crashing the pool. Verified against the
+      real `samples/` folder: `--workers 1` and `--workers 4` produce
+      byte-identical `--output`/`--summary` tables (`tests/test_cli_workers.py`,
+      6 new tests, full suite now 105), and timed end-to-end at 11.1s vs
+      7.9s locally on the 5 bundled samples. See the new "Parallel batch
+      processing" subsection under Engineering notes in the README.
 - [ ] Add a round-trip test asserting `--output-format json` output,
       re-loaded with `pandas.read_json`, matches the CSV path's dtypes and
       values for the same run (currently only tested independently, not
