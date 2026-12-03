@@ -271,6 +271,23 @@ list of per-particle objects, the same shape `pd.read_json` round-trips and
 that a web client can `JSON.parse` directly, as opposed to the default
 `to_json()` orientation (one object per column) that neither consumer wants.
 
+**Round-trip gotcha:** reading the JSON output back with plain
+`pd.read_json(path)` does *not* reproduce the same dtypes as reading the CSV
+output with `pd.read_csv(path)`, even though both came from the exact same
+analysis run. `area_px` (a pixel count, so every value is a whole number even
+though the column is `float64` in memory and is written as e.g. `12861.0`)
+comes back as `int64` from `pd.read_json`'s default type inference, but stays
+`float64` from `pd.read_csv` -- `pandas.read_json` silently downcasts any
+all-integral float column to an integer dtype, a conversion `read_csv` does
+not perform. The values themselves are unaffected (`12861 == 12861.0`), but
+the dtype mismatch can break code that assumes one consistent schema across
+both export formats (e.g. concatenating a JSON-sourced batch with a
+CSV-sourced one). Pass `pd.read_json(path, dtype=False)` to get the same
+dtypes `pd.read_csv` gives for every column; `tests/test_cli_output_format.py`
+cross-checks both the `dtype=False` round-trip (full dtype + value equality)
+and the default-inference discrepancy, so a future pandas release that
+changes this behavior would fail the test rather than silently drift.
+
 ### Batch summary
 
 Pointing the CLI at a folder already analyses every image in it and can

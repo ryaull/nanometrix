@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from cli import main as cli_main
@@ -81,3 +82,51 @@ def test_default_format_without_output_format_flag_is_still_csv(tmp_path):
     combined = pd.read_csv(out_path)
     assert not combined.empty
     assert "ecd_nm" in combined.columns
+
+
+def test_json_round_trip_matches_csv_dtypes_and_values(tmp_path):
+    # Backlog: test_json_extension_is_inferred_and_matches_csv_row_count only
+    # cross-checks row *count* between the two formats. This cross-checks the
+    # full table -- every column, every dtype, every value -- for the same
+    # image analysed the same way, written out once as CSV and once as JSON.
+    #
+    # `pd.read_json(path)`'s *default* dtype inference does not reproduce
+    # `pd.read_csv`'s dtypes: it silently downcasts any column that happens to
+    # be all-integral floats (like `area_px`, a pixel count) to int64. Passing
+    # `dtype=False` disables that inference and gives the same dtypes
+    # `pd.read_csv` does -- see the "Output format" section of the README.
+    csv_path = tmp_path / "all.csv"
+    json_path = tmp_path / "all.json"
+    assert _run(tmp_path, "--csv", str(csv_path)) == 0
+    assert _run(tmp_path, "--csv", str(json_path)) == 0
+
+    csv_df = pd.read_csv(csv_path)
+    json_df = pd.read_json(json_path, dtype=False)
+
+    assert list(csv_df.columns) == list(json_df.columns)
+    assert {c: csv_df[c].dtype for c in csv_df.columns} == \
+        {c: json_df[c].dtype for c in json_df.columns}
+    pd.testing.assert_frame_equal(csv_df, json_df, check_exact=False, rtol=1e-9)
+
+
+def test_json_default_dtype_inference_diverges_from_csv_on_integral_columns(tmp_path):
+    # Pins the gotcha documented in the README: without `dtype=False`,
+    # `pd.read_json` and `pd.read_csv` disagree on the dtype of an
+    # all-integral float column from the very same analysis run, even though
+    # the underlying values are numerically identical. If a future pandas
+    # release changes this inference, this test (not just a user's broken
+    # script) is what should catch it.
+    csv_path = tmp_path / "all.csv"
+    json_path = tmp_path / "all.json"
+    assert _run(tmp_path, "--csv", str(csv_path)) == 0
+    assert _run(tmp_path, "--csv", str(json_path)) == 0
+
+    csv_df = pd.read_csv(csv_path)
+    json_df_default = pd.read_json(json_path)  # no dtype=False
+
+    assert csv_df["area_px"].dtype == np.float64
+    assert json_df_default["area_px"].dtype == np.int64
+    # Same numbers, just encoded in a different dtype.
+    np.testing.assert_array_equal(
+        csv_df["area_px"].to_numpy(), json_df_default["area_px"].to_numpy()
+    )

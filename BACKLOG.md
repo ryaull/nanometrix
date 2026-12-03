@@ -181,10 +181,25 @@ placeholder or no-op commits.
       6 new tests, full suite now 105), and timed end-to-end at 11.1s vs
       7.9s locally on the 5 bundled samples. See the new "Parallel batch
       processing" subsection under Engineering notes in the README.
-- [ ] Add a round-trip test asserting `--output-format json` output,
+- [x] Add a round-trip test asserting `--output-format json` output,
       re-loaded with `pandas.read_json`, matches the CSV path's dtypes and
       values for the same run (currently only tested independently, not
       cross-checked against each other).
+      Added `test_json_round_trip_matches_csv_dtypes_and_values`, which runs
+      the same image through the CLI once to CSV and once to JSON and
+      cross-checks the full table (columns, every column's dtype, every
+      value) with `pd.testing.assert_frame_equal`. Along the way, found a
+      real discrepancy: `pd.read_json(path)`'s default type inference
+      silently downcasts an all-integral float column (`area_px`, a pixel
+      count that is always a whole number) to `int64`, while
+      `pd.read_csv(path)` on the same data keeps `float64` -- so the naive
+      round-trip the backlog item describes does *not* actually match unless
+      you pass `pd.read_json(path, dtype=False)`. Added a second test,
+      `test_json_default_dtype_inference_diverges_from_csv_on_integral_columns`,
+      that pins this discrepancy so a future pandas release changing the
+      inference fails the suite instead of silently drifting, and documented
+      the gotcha and the `dtype=False` fix in the README's "Output format"
+      subsection.
 - [ ] Add a troubleshooting entry (README + CONTRIBUTING.md) for the most
       common real-world scale-bar OCR failure mode: a bar whose label text
       touches or overlaps the bar graphic itself, which Tesseract tends to
