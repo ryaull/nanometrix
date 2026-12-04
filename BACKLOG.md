@@ -200,10 +200,42 @@ placeholder or no-op commits.
       inference fails the suite instead of silently drifting, and documented
       the gotcha and the `dtype=False` fix in the README's "Output format"
       subsection.
-- [ ] Add a troubleshooting entry (README + CONTRIBUTING.md) for the most
+- [x] Add a troubleshooting entry (README + CONTRIBUTING.md) for the most
       common real-world scale-bar OCR failure mode: a bar whose label text
       touches or overlaps the bar graphic itself, which Tesseract tends to
       misread. Include guidance on using `--nm-per-px` as a manual fallback.
+      Measured directly against `calibrate()` with real Tesseract rather than
+      assumed: shrinking the label-to-bar gap produces *two* distinct
+      failures, not one -- a close-but-separate label is found geometrically
+      but fails OCR ("scale bar found but label unreadable"), while a label
+      that actually touches the bar merges with it in connected-components
+      analysis and is never located at all ("no scale bar found"), so in
+      that case the bar *geometry* detector gives up before Tesseract is
+      even invoked. Documented both, with the exact gap thresholds measured,
+      in a new "Scale-bar OCR troubleshooting" README subsection and a
+      matching CONTRIBUTING.md entry, both pointing at `--nm-per-px` /
+      `manual_nm_per_px` as the fallback. Pinned the finding as a regression
+      test (not originally asked for, but matches how every other
+      empirically-found gotcha in this backlog has been locked in):
+      `tests/test_calibration_label_overlap.py` (8 new tests, full suite now
+      115), which reproduces both failure messages -- and a clean read at a
+      normal gap as a control -- against the project's own synthetic image
+      generator.
+- [ ] Add a `--list-formats` / `--help`-adjacent note (or a short
+      `cli.py --check` subcommand) that reports whether Tesseract is
+      actually importable/runnable *before* a real run, so a missing-OCR
+      environment fails fast with the CONTRIBUTING.md fix instead of only
+      surfacing as "scale bar found but label unreadable" on every image.
+- [ ] `validate.py`'s synthetic sweeps never exercise occlusion: a real
+      micrograph often has part of a particle cut off by the frame edge or
+      hidden behind another particle. Add an occlusion/truncation scenario
+      to `synth.py` + `validate.py` and report how much it biases size and
+      shape statistics, so users with cropped-particle images know whether
+      to trust the numbers.
+- [ ] `app.py` (the Streamlit UI) has no automated test coverage at all --
+      every other entry point (`cli.py`, the library API) does. Add a
+      smoke test (e.g. via `streamlit.testing.v1.AppTest`) that runs the app
+      against a bundled sample image and asserts it renders without raising.
 
 When this list empties, add 2-3 new concrete, genuinely useful items here
 (not busywork) before implementing the next one.

@@ -510,6 +510,53 @@ alternative, `spawn`, re-imports the full scientific-Python stack -- numpy,
 scipy, OpenCV, pandas, matplotlib -- in every worker, which would eat most
 of the gain on a folder this size).
 
+### Scale-bar OCR troubleshooting
+
+The single most common real-world OCR failure is not a misread digit -- it
+is a label positioned too close to the bar it describes, which several
+instrument vendors' default annotation layouts do. Measured directly against
+`calibrate()` with a real Tesseract install (not a mocked-up result),
+shrinking the vertical gap between the label text and the bar graphic above
+it breaks the read in two distinct ways rather than one:
+
+```
+gap      geometry stage          calibrate() result
+16 px    bar found                ok, '100 nm' read, confidence 0.67
+ 8 px    bar found                ok, '100 nm' read, confidence 0.80
+ 7 px    bar found                FAILS: "scale bar found but label unreadable"
+ 6 px    bar found                FAILS: "scale bar found but label unreadable"
+ 5 px    bar NOT found            FAILS: "no scale bar found"
+ 0 px    bar NOT found            FAILS: "no scale bar found" (label merges into the bar)
+```
+
+With the label merely close to the bar, `_bar_candidates()` still finds the
+bar as its own connected component, but every preprocessing variant in
+`_ocr_votes()` fails to parse a value out of the cropped region, so
+`calibrate()` gives up with `note="scale bar found but label unreadable"`.
+Push the label closer still and its pixels touch the bar's: OpenCV's
+connected-components step now merges bar and text into one blob, which fails
+`_bar_candidates()`'s solid-rectangle check (`fill < 0.72`) and is discarded
+before OCR ever runs, giving `note="no scale bar found"` instead. Tesseract
+itself is only responsible for the first of these; the second is the bar
+*geometry* detector giving up first. See
+`tests/test_calibration_label_overlap.py`, which pins both failure messages
+(and a clean read at a normal gap, as a control) against the project's own
+synthetic image generator.
+
+Either way, `calibration.nm_per_px` comes back `None` and nothing in
+nanometrix recovers the true scale automatically -- the fix is reading the
+number off the label by eye (or from the instrument's own metadata, where
+available) and supplying it directly, which also still locates and masks the
+bar so a tight label doesn't corrupt particle segmentation either:
+
+```bash
+python cli.py micrograph.png --nm-per-px 0.37     # value read off the label by eye
+```
+
+```python
+calibrate(image, manual_nm_per_px=0.37)           # same thing as a library call
+```
+
 ## Possible extensions
 
 Swap the classical segmenter for a U-Net or SAM-based one and re-run

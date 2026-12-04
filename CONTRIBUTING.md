@@ -132,6 +132,27 @@ useful smoke-test coverage for anything touching `segmentation.py`,
   Engineering notes). If you hit a case the voting still gets wrong, add it
   as a regression case in `tests/test_calibration.py` rather than patching
   around it ad hoc.
+- **A scale bar is detected but its label won't read, or isn't even found**
+  (`calibration.note` says "scale bar found but label unreadable" or "no
+  scale bar found", `nm_per_px` comes back `None`) — by far the most common
+  cause in practice is the label text sitting too close to, or touching, the
+  bar graphic itself; several instruments' default annotation layouts do
+  this. Measured directly against `calibrate()` (see the README's "Scale-bar
+  OCR troubleshooting" section and `tests/test_calibration_label_overlap.py`
+  for the exact numbers): a close-but-separate label still gets the bar
+  located but Tesseract can't parse the crop ("label unreadable"); a label
+  that actually touches the bar merges with it in connected-components
+  analysis, so the bar geometry itself is never found ("no scale bar
+  found") — in the second case the failure is in the bar detector, not
+  Tesseract. Either way, nanometrix cannot recover the true scale
+  automatically. Read the value off the label by eye (or the instrument's
+  own metadata, if it records one) and supply it directly:
+  ```bash
+  python cli.py micrograph.png --nm-per-px 0.37
+  ```
+  The bar is still located and masked out of particle analysis when the
+  value is supplied manually, so a tight label doesn't also corrupt
+  segmentation.
 - **`ModuleNotFoundError` for `cv2`, `skimage`, etc.** — you're running
   outside the venv, or skipped step 2.
 - **`test_pipeline_smoke.py` fails with "scale bar found but label
