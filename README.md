@@ -557,6 +557,37 @@ python cli.py micrograph.png --nm-per-px 0.37     # value read off the label by 
 calibrate(image, manual_nm_per_px=0.37)           # same thing as a library call
 ```
 
+### Environment check (`--check`)
+
+Scale-bar OCR fails in two distinct, independent ways that `pip install -r
+requirements.txt` alone does not rule out: `pytesseract` not importable at
+all, or importable but unable to launch the Tesseract *binary* it wraps
+(missing, or not on `PATH` -- see CONTRIBUTING.md step 3). Before this
+backlog item, neither failure surfaced on its own: `nanometrix/calibration.py`'s
+`_ocr_votes()` deliberately swallows both (`except Exception: return votes`,
+so a missing OCR engine degrades to pixel-only output with a warning instead
+of crashing), which means a broken OCR environment was only ever visible as
+`note="scale bar found but label unreadable"` on *every* image -- identical
+to what a genuinely hard-to-read label also produces, with nothing to tell
+the two apart.
+
+```bash
+python cli.py --check
+```
+
+exits 0 and prints `pytesseract is importable and Tesseract <version> runs.`
+when OCR is usable, or exits 1 and prints which of the two steps failed plus
+a one-line fix pointing at CONTRIBUTING.md (or the bundled Docker image,
+which already has Tesseract installed) when it isn't -- without needing an
+image or `--demo`, so it's a fast check to run (or script into CI) before a
+real batch. The underlying probe is `nanometrix.calibration.check_tesseract()`,
+which returns a `TesseractCheck(ok, detail, fix)`; `cli.py --check` is a thin
+wrapper that prints it and maps `ok` to an exit code. See
+`tests/test_cli_check.py`, which pins both failure modes (missing
+`pytesseract` import and a `tesseract_cmd` that can't be launched) alongside
+the real working-install case already exercised by every other OCR test in
+the suite.
+
 ## Possible extensions
 
 Swap the classical segmenter for a U-Net or SAM-based one and re-run

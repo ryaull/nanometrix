@@ -12,6 +12,7 @@ Examples
     python cli.py samples/ --confidence-threshold 0.6 # fail below 0.6 OCR confidence
     python cli.py samples/ --workers 4                # analyse a folder in parallel
     python cli.py --demo                              # generate and analyse
+    python cli.py --check                             # is scale-bar OCR usable here?
 """
 
 from __future__ import annotations
@@ -231,6 +232,10 @@ def main(argv=None) -> int:
     ap.add_argument("path", nargs="?", help="image file or folder of images")
     ap.add_argument("--demo", action="store_true",
                     help="generate a synthetic micrograph and analyse it")
+    ap.add_argument("--check", action="store_true",
+                    help="report whether scale-bar OCR (pytesseract + the "
+                         "Tesseract binary) is actually usable, then exit "
+                         "without analysing any image or requiring a path")
     ap.add_argument("--outdir", default="outputs", help="where figures go")
     ap.add_argument("--csv", "--output", dest="output", default=None,
                     help="write the combined per-particle table to this path "
@@ -273,6 +278,19 @@ def main(argv=None) -> int:
                          "only applies in folder/multi-file mode, since "
                          "each image's analysis is independent")
     args = ap.parse_args(argv)
+
+    if args.check:
+        from nanometrix.calibration import check_tesseract
+        result = check_tesseract()
+        print(result.detail)
+        if not result.ok:
+            print(f"fix: {result.fix}", file=sys.stderr)
+            print("NanoMetrix will still run without it -- scale-bar OCR "
+                  "just fails on every image (falling back to pixel sizes "
+                  "with a warning) instead of reading nanometres.",
+                  file=sys.stderr)
+            return 1
+        return 0
 
     if args.confidence_threshold is not None and not (0.0 <= args.confidence_threshold <= 1.0):
         ap.error("--confidence-threshold must be between 0.0 and 1.0")

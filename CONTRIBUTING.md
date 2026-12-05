@@ -62,12 +62,23 @@ Verify the install with:
 tesseract --version
 ```
 
+or, from inside NanoMetrix itself, which also checks that `pytesseract` (the
+Python binding, installed in step 2) can actually reach that binary — not
+just that each half exists on its own:
+```bash
+python cli.py --check
+```
+
 **Tesseract is optional, not required, to run NanoMetrix.** If it isn't
 installed, `nanometrix/calibration.py`'s OCR step catches the import/launch
 failure, returns no votes, and the pipeline falls back to reporting sizes in
 pixels with a warning instead of crashing. Install it when you need
 nanometre output (which is most real usage). It's also needed to run the
-full test suite — see step 4.
+full test suite — see step 4. A missing or broken install is otherwise easy
+to miss until a real run, since it looks identical to a genuinely
+hard-to-read scale bar (both come back "scale bar found but label
+unreadable") — run `python cli.py --check` first if every image in a batch
+is reporting that.
 
 **Alternative: skip this step with Docker.** `docker build -t nanometrix .`
 bundles Tesseract (and `libgl1`/`libglib2.0-0`, which `opencv-python` needs)

@@ -221,11 +221,24 @@ placeholder or no-op commits.
       115), which reproduces both failure messages -- and a clean read at a
       normal gap as a control -- against the project's own synthetic image
       generator.
-- [ ] Add a `--list-formats` / `--help`-adjacent note (or a short
+- [x] Add a `--list-formats` / `--help`-adjacent note (or a short
       `cli.py --check` subcommand) that reports whether Tesseract is
       actually importable/runnable *before* a real run, so a missing-OCR
       environment fails fast with the CONTRIBUTING.md fix instead of only
       surfacing as "scale bar found but label unreadable" on every image.
+      Added `cli.py --check` (shows in `--help`, needs no path/`--demo`) plus
+      the underlying probe `nanometrix.calibration.check_tesseract()`, which
+      tries `import pytesseract` and then `pytesseract.get_tesseract_version()`
+      as two separate steps, since they fail independently (missing Python
+      binding vs. missing/broken engine binary) and each needs a different
+      fix. Exits 0 with the working version string, or 1 with which step
+      failed and a one-line fix pointing at `CONTRIBUTING.md` step 3 or the
+      bundled Docker image. Verified both outcomes for real: the working
+      path against this machine's actual Tesseract install, and the broken
+      path by pointing `pytesseract.pytesseract.tesseract_cmd` at a
+      nonexistent binary (not by mocking the result). See the new
+      "Environment check" subsection under Engineering notes in the README,
+      the updated step 3 in `CONTRIBUTING.md`, and `tests/test_cli_check.py`.
 - [ ] `validate.py`'s synthetic sweeps never exercise occlusion: a real
       micrograph often has part of a particle cut off by the frame edge or
       hidden behind another particle. Add an occlusion/truncation scenario

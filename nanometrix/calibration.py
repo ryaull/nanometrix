@@ -133,6 +133,62 @@ def _bar_candidates(gray: np.ndarray, search_frac: float = 0.35) -> list[dict]:
 # label OCR
 # --------------------------------------------------------------------------
 
+@dataclass
+class TesseractCheck:
+    """Result of probing whether scale-bar OCR can actually run here.
+
+    `_ocr_votes()` below wraps `import pytesseract` in a bare
+    `except Exception: return votes` -- deliberately, so a machine without
+    Tesseract installed degrades to pixel-only output with a warning instead
+    of crashing (see this module's docstring). The cost of that silence is
+    that a missing/broken OCR engine is otherwise invisible until a real run:
+    every image's scale bar comes back `note="scale bar found but label
+    unreadable"`, which looks identical to a genuinely hard-to-read label.
+    `check_tesseract()` runs the same two steps (`import pytesseract`, then
+    actually invoking the Tesseract binary) eagerly and reports which one
+    failed, so that can be diagnosed in one command before a batch run.
+    """
+
+    ok: bool
+    detail: str
+    fix: str | None = None
+
+
+def check_tesseract() -> TesseractCheck:
+    """Check that scale-bar OCR is actually usable: `pytesseract` importable
+    *and* the Tesseract binary itself runnable (the two fail independently --
+    `pip install pytesseract` alone does not install the engine; see
+    CONTRIBUTING.md's "Install Tesseract OCR" section).
+
+    >>> result = check_tesseract()
+    >>> result.ok in (True, False)
+    True
+    """
+    try:
+        import pytesseract
+    except Exception as exc:
+        return TesseractCheck(
+            ok=False,
+            detail=f"pytesseract is not importable ({exc}).",
+            fix="pip install pytesseract (see CONTRIBUTING.md step 2).",
+        )
+    try:
+        version = pytesseract.get_tesseract_version()
+    except Exception as exc:
+        return TesseractCheck(
+            ok=False,
+            detail="pytesseract is installed, but the Tesseract OCR binary "
+                   f"could not be run ({exc}).",
+            fix="install the Tesseract engine itself -- see CONTRIBUTING.md "
+                "step 3 ('Install Tesseract OCR') for per-OS instructions, "
+                "or use the bundled Docker image, which already has it.",
+        )
+    return TesseractCheck(
+        ok=True,
+        detail=f"pytesseract is importable and Tesseract {version} runs.",
+    )
+
+
 def _ocr_votes(patch: np.ndarray) -> list[tuple[float, str]]:
     """Read a length label many ways and return every reading obtained.
 
