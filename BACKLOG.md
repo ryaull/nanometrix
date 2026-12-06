@@ -239,12 +239,42 @@ placeholder or no-op commits.
       nonexistent binary (not by mocking the result). See the new
       "Environment check" subsection under Engineering notes in the README,
       the updated step 3 in `CONTRIBUTING.md`, and `tests/test_cli_check.py`.
-- [ ] `validate.py`'s synthetic sweeps never exercise occlusion: a real
+- [x] `validate.py`'s synthetic sweeps never exercise occlusion: a real
       micrograph often has part of a particle cut off by the frame edge or
       hidden behind another particle. Add an occlusion/truncation scenario
       to `synth.py` + `validate.py` and report how much it biases size and
       shape statistics, so users with cropped-particle images know whether
       to trust the numbers.
+      Frame-edge truncation turned out to already be fully handled: `synth.py`
+      already renders clipped particles (`allow_clipped_edges`) and both the
+      pipeline (`exclude_border`) and the ground truth (`clipped`) already
+      drop them from every statistic, so there was nothing left to bias there
+      and nothing to add. The real gap was the other half of the item --
+      "hidden behind another particle" -- which the generator never modelled
+      at all: particles could touch, but not meaningfully overlap. Added
+      `occlusion_prob`/`occlusion_gap_frac`/`occlusion_gap_frac_max` to
+      `SynthConfig`, which deliberately stacks a chosen fraction of particles
+      on top of an existing one (a deep, forced overlap, not just a close
+      placement), and a new `occluded_frac` ground-truth array on
+      `SynthResult` giving each particle's actual hidden fraction, measured
+      directly from the render (how much of its own in-frame disc area a
+      later, nearer particle drew over), not inferred from the placement
+      geometry. `occlusion_prob=0.0` is the default every existing scenario
+      already uses, and short-circuits before touching `rng` at all, so every
+      previously-pinned seeded image (and every number in
+      `outputs/validation_results.csv`) is bit-for-bit unchanged -- verified
+      directly by comparing `generate()`'s output image before and against
+      this change, not just by re-reading the diff. New `exp_occlusion()` in
+      `validate.py` runs 0/15/30/45% occlusion probability and scores every
+      true, non-clipped particle by its actual `occluded_frac`, matched
+      against what the pipeline detected. Full run (5 seeds,
+      `outputs/occlusion_results.csv`): size error roughly quadruples the
+      moment any real occlusion is present (1.8% at <1% hidden vs 7.7-12.6%
+      once a neighbour hides 1%+), circularity drops from 0.95 to 0.79-0.87,
+      recall drops 10-15 points, and bias flips from slightly negative at
+      light occlusion to slightly positive at heavy occlusion. See the new
+      "Occlusion" subsection under Validation in the README, and
+      `tests/test_synth_occlusion.py` (8 new tests, full suite now 131).
 - [ ] `app.py` (the Streamlit UI) has no automated test coverage at all --
       every other entry point (`cli.py`, the library API) does. Add a
       smoke test (e.g. via `streamlit.testing.v1.AppTest`) that runs the app

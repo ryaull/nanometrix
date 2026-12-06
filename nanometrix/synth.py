@@ -62,6 +62,18 @@ class SynthConfig:
     min_centre_gap_frac: float = 0.97  # centre distance / summed radii; ~1.0 = just touching
     max_place_attempts: int = 400
 
+    # Occlusion: a particle deliberately stacked in front of an
+    # already-placed one, rather than merely touching it. Real deposits are
+    # not a monolayer -- particles settle on top of each other, and the one
+    # nearer the detector hides part of the one behind it. This is distinct
+    # from `allow_clipped_edges`, which truncates a particle against the
+    # *frame* boundary; occlusion truncates it against a *neighbour*, and the
+    # analyser cannot tell the two apart from border position alone the way
+    # it can for frame clipping.
+    occlusion_prob: float = 0.0       # chance each new particle stacks on a random existing one
+    occlusion_gap_frac: float = 0.45  # min centre-gap / summed radii for a stacked pair (deep overlap)
+    occlusion_gap_frac_max: float = 0.80  # max centre-gap / summed radii for a stacked pair
+
     noise_electrons: float = 110.0   # mean electron count per pixel; lower = noisier
     gaussian_read_noise: float = 2.5
     illumination_gradient: float = 0.18  # peak-to-peak fractional brightness drift
@@ -83,6 +95,7 @@ class SynthResult:
     diameters_nm: np.ndarray               # true diameter of every placed particle
     centres_px: np.ndarray                 # (N, 2) as (row, col)
     clipped: np.ndarray                    # bool, True where the frame cuts the particle
+    occluded_frac: np.ndarray              # fraction of each particle's in-frame disc hidden by a nearer neighbour
     nm_per_px: float
     scale_bar_nm: float | None
     scale_bar_px: float | None
@@ -104,6 +117,17 @@ class SynthResult:
         to measure would penalise it for being correct.
         """
         return self.diameters_nm[~self.clipped]
+
+    def diameters_hidden_nm(self, min_occluded_frac: float = 0.0) -> np.ndarray:
+        """Truth for fully visible particles hidden behind a neighbour by at
+        least `min_occluded_frac`, excluding anything the frame also clips.
+
+        Pairs with `diameters_complete_nm` (which is this with
+        `min_occluded_frac=0`, i.e. no occlusion filter) to isolate how much
+        of the population-level bias comes specifically from occlusion.
+        """
+        keep = (~self.clipped) & (self.occluded_frac >= min_occluded_frac)
+        return self.diameters_nm[keep]
 
     @property
     def coverage(self) -> float:
@@ -206,15 +230,48 @@ def _place_particles(cfg: SynthConfig, diameters_nm: np.ndarray, rng) -> tuple:
         # sit slightly outside reproduces those partial particles, which the
         # analyser must then recognise and discard rather than measure.
         lo_pad = -r * 0.75 if cfg.allow_clipped_edges else pad
+
+        # With probability `occlusion_prob`, this particle is deliberately
+        # stacked on top of an already-placed one (a deep, forced overlap)
+        # instead of being dropped anywhere the ordinary gap rule allows.
+        # The `occlusion_prob > 0` check must come first: short-circuiting
+        # keeps this draw from consuming any `rng` state when occlusion is
+        # turned off, so every existing scenario's random sequence, and
+        # therefore its rendered image, is unchanged by this feature.
+        target_idx = None
+        if (cfg.occlusion_prob > 0 and centres
+                and rng.uniform() < cfg.occlusion_prob):
+            target_idx = int(rng.integers(0, len(centres)))
+
         for _ in range(cfg.max_place_attempts):
-            cy = rng.uniform(top + lo_pad, cfg.height - lo_pad)
-            cx = rng.uniform(lo_pad, cfg.width - lo_pad)
-            ok = True
-            for (oy, ox), orad in zip(centres, radii_px[kept]):
-                gap = np.hypot(cy - oy, cx - ox)
-                need = (r + orad) * (
-                    cfg.min_centre_gap_frac if cfg.allow_touching else 1.08
+            if target_idx is not None:
+                oy, ox = centres[target_idx]
+                orad = radii_px[kept[target_idx]]
+                gap_frac = rng.uniform(
+                    cfg.occlusion_gap_frac, cfg.occlusion_gap_frac_max
                 )
+                ang = rng.uniform(0, 2 * np.pi)
+                need = (r + orad) * gap_frac
+                cy = oy + need * np.sin(ang)
+                cx = ox + need * np.cos(ang)
+                if not (top + lo_pad <= cy <= cfg.height - lo_pad
+                        and lo_pad <= cx <= cfg.width - lo_pad):
+                    continue
+            else:
+                cy = rng.uniform(top + lo_pad, cfg.height - lo_pad)
+                cx = rng.uniform(lo_pad, cfg.width - lo_pad)
+
+            ok = True
+            for j, ((oy2, ox2), orad2) in enumerate(zip(centres, radii_px[kept])):
+                gap = np.hypot(cy - oy2, cx - ox2)
+                if target_idx is not None and j == target_idx:
+                    # The deliberate occlusion partner: only the (shallower)
+                    # occlusion gap applies, not the ordinary touching rule.
+                    need = (r + orad2) * cfg.occlusion_gap_frac
+                else:
+                    need = (r + orad2) * (
+                        cfg.min_centre_gap_frac if cfg.allow_touching else 1.08
+                    )
                 if gap < need:
                     ok = False
                     break
@@ -364,6 +421,16 @@ def generate(cfg: SynthConfig | None = None, **overrides) -> SynthResult:
     # artefacts would hand the segmenter a cue that real images never contain.
     particle_layer = np.zeros((cfg.height, cfg.width), dtype=np.float64)
 
+    # Each particle's own disc area within the frame, measured before any
+    # *later* (nearer) particle has a chance to draw over part of it. This is
+    # the area the particle would occupy if it were the only thing stacked at
+    # its depth -- the denominator occluded_frac below needs, since the
+    # numerator (`labels == idx`'s final surviving area) is only ever shrunk
+    # by a nearer neighbour winning the contested pixels, never by the frame
+    # (frame truncation is already baked into this count, same as `clipped`
+    # tracks separately).
+    full_area_px = np.zeros(len(centres), dtype=np.int64)
+
     for idx, ((cy, cx), r) in enumerate(zip(centres, radii_px), start=1):
         patch = _particle_profile(r, cfg.modality, cfg.tem_opacity)
         ph, pw = patch.shape
@@ -377,12 +444,27 @@ def generate(cfg: SynthConfig | None = None, **overrides) -> SynthResult:
         sub = patch[sr0 - r0 : sr1 - r0, sc0 - c0 : sc1 - c0]
         view = particle_layer[sr0:sr1, sc0:sc1]
         np.maximum(view, sub, out=view)
+        disc = sub > 0.5
+        full_area_px[idx - 1] = int(disc.sum())
         # Instance label: later particles win the contested pixels, which is
         # what occlusion by the nearer particle looks like from above.
         region = labels[sr0:sr1, sc0:sc1]
-        region[sub > 0.5] = idx
+        region[disc] = idx
 
     field_ += sign * amp * particle_layer
+
+    # Occlusion: how much of each particle's own (in-frame) disc ended up
+    # relabelled to a nearer neighbour instead of surviving as this particle.
+    if len(centres):
+        visible_area_px = np.bincount(
+            labels.ravel(), minlength=len(centres) + 1
+        )[1 : len(centres) + 1]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            occluded_frac = 1.0 - visible_area_px / np.maximum(full_area_px, 1)
+        occluded_frac = np.clip(occluded_frac, 0.0, 1.0)
+        occluded_frac[full_area_px == 0] = 0.0
+    else:
+        occluded_frac = np.zeros(0, dtype=float)
 
     # --- instrument degradations ----------------------------------------
     field_ = np.clip(field_, 0.0, 1.5)
@@ -423,6 +505,7 @@ def generate(cfg: SynthConfig | None = None, **overrides) -> SynthResult:
         diameters_nm=diameters_nm,
         centres_px=centres,
         clipped=clipped,
+        occluded_frac=occluded_frac,
         nm_per_px=cfg.nm_per_px,
         scale_bar_nm=bar_nm,
         scale_bar_px=bar_px,

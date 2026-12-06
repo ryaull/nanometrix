@@ -21,6 +21,9 @@ What is measured
    diameter stops being trustworthy.
 4. Noise, i.e. how low the electron dose can go before detection fails.
 5. Global Otsu against per-particle half-maximum boundary cutting.
+6. Occlusion, i.e. how much a particle genuinely hidden behind a nearer
+   neighbour (not merely clipped by the frame, which is excluded from every
+   other measurement here) biases the size and shape reported for it.
 
 Run:  python validate.py            (full)
       python validate.py --quick    (fewer seeds)
@@ -239,6 +242,87 @@ def exp_refinement_density20(seeds: int) -> tuple[pd.DataFrame, pd.DataFrame]:
     return exp_refinement(seeds, n_particles=34, seed_base=600)
 
 
+OCCLUSION_BIN_EDGES = [-0.001, 0.01, 0.15, 0.35, 1.001]
+OCCLUSION_BIN_LABELS = ["none (<1%)", "light (1-15%)", "moderate (15-35%)",
+                        "heavy (>35%)"]
+
+
+def exp_occlusion(seeds: int) -> pd.DataFrame:
+    """Per-particle size/shape error as a function of how occluded by a
+    *neighbour* the particle is -- not clipped by the frame.
+
+    `clipped` (a particle the frame itself cuts through) is already excluded
+    from every statistic above, on both the truth and the pipeline side
+    (`match_particles` drops it from truth, `exclude_border` drops it from
+    the measurement): the pipeline can see a particle touches the image
+    border and knows to discard it. Occlusion is different and harder: a
+    particle stacked behind a nearer neighbour sits nowhere near the frame
+    edge, so the pipeline has no positional cue that it is only partly
+    visible, and whatever bias that causes lands silently in the reported
+    numbers instead of being filtered out the way border truncation is.
+
+    Returns one row per true, non-clipped particle (whether or not the
+    pipeline ever detected it), labelled with `occluded_frac`: the fraction
+    of that particle's own in-frame disc a nearer neighbour hid, from
+    `SynthResult.occluded_frac`. `occlusion_prob_cfg=0.0` is the ordinary
+    near-touching baseline every other experiment already uses; the higher
+    values deliberately stack a growing share of particles on top of an
+    existing one to push occlusion well beyond what touching alone produces.
+    """
+    rows = []
+    for occ_prob in (0.0, 0.15, 0.30, 0.45):
+        for s in range(seeds):
+            cfg = SynthConfig(seed=700 + s, modality="SEM",
+                              median_diameter_nm=40, nm_per_px=0.5,
+                              n_particles=70, occlusion_prob=occ_prob)
+            truth = generate(cfg)
+            res = analyze(truth.image)
+
+            keep = ~truth.clipped
+            true_d = truth.diameters_nm[keep]
+            true_occ = truth.occluded_frac[keep]
+            if true_d.size == 0:
+                continue
+
+            detected = np.zeros(true_d.size, dtype=bool)
+            size_err = np.full(true_d.size, np.nan)
+            circ = np.full(true_d.size, np.nan)
+
+            if (res.particles is not None and not res.particles.empty
+                    and res.calibration.ok):
+                ti, mi, _ = match_particles(res, truth)
+                if len(ti):
+                    detected[ti] = True
+                    md = res.particles.iloc[mi]["ecd_nm"].to_numpy(float)
+                    td = true_d[ti]
+                    size_err[ti] = (md - td) / td * 100.0
+                    circ[ti] = res.particles.iloc[mi]["circularity"].to_numpy(float)
+
+            for occ, det, err, c in zip(true_occ, detected, size_err, circ):
+                rows.append({
+                    "occlusion_prob_cfg": occ_prob,
+                    "occluded_frac": float(occ),
+                    "detected": bool(det),
+                    "size_error_pct": float(err),
+                    "circularity": float(c),
+                })
+    return pd.DataFrame(rows)
+
+
+def summarize_occlusion(df: pd.DataFrame) -> pd.DataFrame:
+    """Bin per-particle occlusion rows into the bands reported in the README."""
+    d = df.copy()
+    d["bin"] = pd.cut(d["occluded_frac"], OCCLUSION_BIN_EDGES,
+                      labels=OCCLUSION_BIN_LABELS)
+    return d.groupby("bin", observed=True).agg(
+        n=("detected", "size"),
+        recall=("detected", "mean"),
+        mape=("size_error_pct", lambda s: s.abs().mean()),
+        bias=("size_error_pct", "mean"),
+        circularity=("circularity", "mean"),
+    ).reset_index()
+
+
 # --------------------------------------------------------------------------
 # figure
 # --------------------------------------------------------------------------
@@ -341,18 +425,20 @@ def main() -> int:
     print("Running validation. Every number below is measured against a "
           "ground truth\nthe generator chose, not against a human annotation.\n")
 
-    print("[1/6] baseline accuracy ...")
+    print("[1/7] baseline accuracy ...")
     baseline = exp_baseline(seeds)
-    print("[2/6] packing density ...")
+    print("[2/7] packing density ...")
     density = exp_density(seeds)
-    print("[3/6] spatial resolution ...")
+    print("[3/7] spatial resolution ...")
     resolution = exp_resolution(seeds)
-    print("[4/6] electron dose ...")
+    print("[4/7] electron dose ...")
     noise = exp_noise(seeds)
-    print("[5/6] boundary criterion A/B (~40% coverage) ...")
+    print("[5/7] boundary criterion A/B (~40% coverage) ...")
     ref_off, ref_on = exp_refinement(seeds)
-    print("[6/6] boundary criterion A/B (~20% coverage) ...")
+    print("[6/7] boundary criterion A/B (~20% coverage) ...")
     ref_off_d20, ref_on_d20 = exp_refinement_density20(seeds)
+    print("[7/7] occlusion (hidden behind a neighbour, not frame-clipped) ...")
+    occlusion = exp_occlusion(seeds)
 
     pd.concat([
         baseline.assign(experiment="baseline"),
@@ -364,6 +450,9 @@ def main() -> int:
         ref_off_d20.assign(experiment="refine_off_density20"),
         ref_on_d20.assign(experiment="refine_on_density20"),
     ], ignore_index=True).to_csv(out / "validation_results.csv", index=False)
+    # Separate file: this experiment is per-*particle*, not per-image like
+    # every row above, so it does not share their column schema.
+    occlusion.to_csv(out / "occlusion_results.csv", index=False)
 
     line = "=" * 68
     print(f"\n{line}\nBASELINE (70 particles, ~40% coverage, ordinary dose)\n{line}")
@@ -428,8 +517,17 @@ def main() -> int:
                   (ref_off['size_mape'].mean() < ref_on['size_mape'].mean())
     print(f"  -> Otsu still wins on size error at this density: {same_winner}")
 
+    print(f"\n{line}\nOCCLUSION: hidden behind a neighbour, not frame-clipped\n{line}")
+    occ_summary = summarize_occlusion(occlusion)
+    print(f"  {'band':>18s} {'n true':>7s} {'recall':>8s} "
+          f"{'size err':>9s} {'bias':>8s} {'circularity':>12s}")
+    for _, r in occ_summary.iterrows():
+        print(f"  {str(r['bin']):>18s} {int(r['n']):7d} {r['recall']*100:7.1f}% "
+              f"{r['mape']:8.2f}% {r['bias']:+7.2f}% {r['circularity']:11.3f}")
+
     make_figure(density, resolution, noise, baseline, out / "validation.png")
-    print(f"\nWrote {out/'validation_results.csv'} and {out/'validation.png'}")
+    print(f"\nWrote {out/'validation_results.csv'}, {out/'occlusion_results.csv'} "
+          f"and {out/'validation.png'}")
     return 0
 
 

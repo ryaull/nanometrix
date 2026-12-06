@@ -187,6 +187,42 @@ profile that breaks the half-max rule doesn't depend on how many particles
 are touching, so there was no reason to expect the result to flip at lower
 density, and it didn't. See `exp_refinement_density20()` in `validate.py`.
 
+**Occlusion** — a real deposit is not a monolayer; particles settle on top of
+each other, and the nearer one hides part of the one behind it. This is
+different from a particle the *frame* truncates (already covered above by
+`clipped`/border exclusion, and excluded from every table on this page): an
+occluded particle sits nowhere near the image edge, so the pipeline has no
+positional cue that it is only partly visible, and whatever bias that causes
+lands silently in the reported numbers rather than being filtered out. Scored
+per particle against how much of its own disc a nearer neighbour actually
+hid (`SynthResult.occluded_frac`), not merely whether it touched one:
+
+| Hidden by a neighbour | n (true particles) | Recall | Size error | Bias | Circularity |
+|---|---|---|---|---|---|
+| None (<1%) | 780 | 89.7% | 1.79% | −0.4% | 0.949 |
+| Light (1–15%) | 39 | 74.4% | 7.74% | −3.4% | 0.867 |
+| Moderate (15–35%) | 86 | 80.2% | 12.56% | +1.9% | 0.823 |
+| Heavy (>35%) | 40 | 82.5% | 12.28% | +5.9% | 0.787 |
+
+Even light occlusion is costly: size error roughly quadruples (1.8% → 7.7%)
+and circularity drops from 0.95 to 0.87 the moment a neighbour hides any real
+share of a particle, because the watershed cut that separates the pair runs
+through the *visible* boundary between them rather than either particle's
+true outline. Bias also changes sign as hiding deepens — slightly negative
+when only a sliver is hidden (the shared watershed cut shaves a little off
+both particles), slightly positive once hiding is heavy (the surviving
+detection has pulled in part of the neighbour's silhouette along with its
+own). Recall drops by 10–15 points across all three occluded bands and does
+not fall further as occlusion deepens, consistent with occlusion mainly
+degrading the *shape* of a still-detected blob rather than hiding particles
+from detection outright. **Practical takeaway**: if your sample is a thick,
+multilayer deposit rather than a sub-monolayer spread, treat per-particle
+shape descriptors (circularity, aspect ratio) with real caution, and expect
+more size scatter than the baseline and packing-density tables above
+promise — dilution before imaging remains the most reliable fix, the same as
+for packing density. See `exp_occlusion()` in `validate.py` and
+`outputs/occlusion_results.csv` for the per-particle data behind this table.
+
 ![validation](outputs/validation.png)
 
 ## Repository layout
