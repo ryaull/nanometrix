@@ -624,6 +624,31 @@ wrapper that prints it and maps `ok` to an exit code. See
 the real working-install case already exercised by every other OCR test in
 the suite.
 
+### App smoke tests
+
+`cli.py` and the library API (`analyze()`) both had end-to-end coverage via
+`tests/test_pipeline_smoke.py`; `app.py`, the Streamlit UI, had none. Added
+`tests/test_app_smoke.py`, which drives the real script with
+`streamlit.testing.v1.AppTest` (a "bare mode" run -- no `streamlit run`, no
+browser) rather than testing `app.py`'s logic indirectly through `analyze()`
+alone, since the UI's own wiring (widget defaults, the demo-vs-upload
+branch, error rendering) is exactly what a unit test of `analyze()` can't
+see.
+
+Two paths are exercised: the default synthetic demo image, which the
+sidebar's "use a synthetic demo image" checkbox turns on automatically when
+no file is uploaded (`value=uploaded is None`), and every bundled
+`samples/*.png` micrograph uploaded through `st.file_uploader` the way a
+user would -- `AppTest`'s `FileUploader.set_value()` accepts real
+`(filename, bytes, mime_type)` data, so this runs the genuine pipeline
+(real scale-bar OCR included) rather than a mocked one, and checks that
+calibration actually succeeded (a `D50 (nm)` metric, not a silent fallback
+to pixel units) rather than only that nothing raised. A third test uploads
+a file that isn't a decodable image and checks it surfaces as the app's own
+`st.error(...)` + `st.stop()` (the same `load_grayscale` `ValueError` path
+`cli.py` and the library already have regression tests for), not an
+uncaught traceback in the UI.
+
 ## Possible extensions
 
 Swap the classical segmenter for a U-Net or SAM-based one and re-run

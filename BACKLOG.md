@@ -275,10 +275,49 @@ placeholder or no-op commits.
       light occlusion to slightly positive at heavy occlusion. See the new
       "Occlusion" subsection under Validation in the README, and
       `tests/test_synth_occlusion.py` (8 new tests, full suite now 131).
-- [ ] `app.py` (the Streamlit UI) has no automated test coverage at all --
+- [x] `app.py` (the Streamlit UI) has no automated test coverage at all --
       every other entry point (`cli.py`, the library API) does. Add a
       smoke test (e.g. via `streamlit.testing.v1.AppTest`) that runs the app
       against a bundled sample image and asserts it renders without raising.
+      Added `tests/test_app_smoke.py` using `streamlit.testing.v1.AppTest`
+      (needed adding `streamlit` itself to this environment -- it wasn't
+      installed). Covers the default synthetic-demo path (no upload needed,
+      since the sidebar's demo checkbox defaults on) and, parametrized
+      across every bundled `samples/*.png`, a real upload via
+      `FileUploader.set_value()` with genuine file bytes -- exercising the
+      real pipeline (actual scale-bar OCR, not a mock) and asserting
+      calibration actually succeeded (a `D50 (nm)` metric present, not a
+      silent pixel-unit fallback), not just that nothing raised. A third
+      test uploads an undecodable file and checks the app's own
+      `st.error(...)` + `st.stop()` fires (the same `load_grayscale`
+      `ValueError` path already covered for `cli.py`/the library), rather
+      than an uncaught traceback. 8 new tests, full suite now 139; verified
+      locally (`pytest -v tests/test_app_smoke.py`, then the full suite).
+      See the new "App smoke tests" subsection under Engineering notes in
+      the README.
+- [ ] `nanometrix/viz.py`'s four figure-building functions (`overlay_figure`,
+      `distribution_figure`, `shape_figure`, and whichever draws the report
+      panel) have no direct tests -- only indirectly, via the app smoke
+      tests and `test_pipeline_smoke.py`'s `report()` string check. Add
+      tests that call each one directly on a small synthetic `AnalysisResult`
+      and assert it returns a `matplotlib.figure.Figure` with the expected
+      number of axes/artists, without raising on edge cases such as a
+      single particle or an empty particle table.
+- [ ] `cli.py --check`'s `TesseractCheck`/`check_tesseract()` probe (see the
+      "Environment check" README section) is OCR-specific. There is no
+      equivalent fast pre-flight check for whether OpenCV's own native
+      dependencies (`libgl1`/`libglib2.0-0`, per the Dockerfile) are present
+      -- a missing one currently only surfaces as an `ImportError` on `cv2`
+      import, before `cli.py` even starts parsing arguments. Investigate
+      whether a clear, actionable message can be raised at that import site
+      instead.
+- [ ] `validate.py`'s experiments all use the classical watershed segmenter.
+      Add a config knob (or a documented recipe) for swapping in an
+      alternative boundary-detection step -- even a trivial one, like
+      disabling the watershed split entirely (`split_touching=False`) run
+      through the same validation harness -- so "Possible extensions"'s
+      claim that the harness is model-agnostic has an actual worked example
+      in the repo, not just a sentence in the README.
 
 When this list empties, add 2-3 new concrete, genuinely useful items here
 (not busywork) before implementing the next one.
