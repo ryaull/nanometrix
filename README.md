@@ -649,6 +649,42 @@ a file that isn't a decodable image and checks it surfaces as the app's own
 `cli.py` and the library already have regression tests for), not an
 uncaught traceback in the UI.
 
+### Direct `viz.py` tests
+
+`overlay_figure`, `distribution_figure` and `shape_figure` previously had no
+direct tests -- only indirect coverage via `test_app_smoke.py` (renders the
+app, checks nothing raises) and `test_pipeline_smoke.py`'s check on
+`result.report()`'s text. Added `tests/test_viz.py`, which calls each
+function directly on small synthetic particle data (disks drawn into
+labelled arrays, the same approach `tests/test_metrics.py` uses) and
+asserts the returned `matplotlib.figure.Figure`'s axis/artist counts: one
+contour line per particle in `overlay_figure`, a colorbar axes only when at
+least one particle has a finite diameter to colour by, one scatter
+collection with the right number of points in `shape_figure`, and the
+histogram/fit/percentile line counts in `distribution_figure` with and
+without a `SizeStats` argument.
+
+`viz.py` turned out to define three figure-building functions, not four --
+there is no separate "report panel" figure. The fourth thing the backlog
+item had in mind, "whichever draws the report panel", is
+`AnalysisResult.report()` / `metrics.format_report()`, which render a
+*text* report, not a `Figure`; that's already covered by
+`test_pipeline_smoke.py` and `test_cli_output_format.py`'s checks on
+`result.report()`'s string output, so there was nothing further to add
+for it here.
+
+Edge cases covered directly: a single particle (`overlay_figure`'s contour
+count, `distribution_figure`'s histogram/percentile lines, and
+`shape_figure`'s single-point scatter all still need to not raise when
+there's exactly one value to work with -- e.g. a one-sample bootstrap CI
+or a single-bar histogram), an empty particle table (all three functions
+have an explicit "no particles" placeholder path instead of raising on
+an empty array or `DataFrame`), a `diameters` array that doesn't line up
+1:1 with the segmented regions (`overlay_figure` falls back to pixel-area
+sizes rather than mismatching labels to diameters), and an uncalibrated
+table (`ecd_nm` all `NaN`, so `shape_figure` falls back to `ecd_px` and
+pixel units). 16 new tests, full suite now 155.
+
 ## Possible extensions
 
 Swap the classical segmenter for a U-Net or SAM-based one and re-run

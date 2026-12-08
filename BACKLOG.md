@@ -295,7 +295,7 @@ placeholder or no-op commits.
       locally (`pytest -v tests/test_app_smoke.py`, then the full suite).
       See the new "App smoke tests" subsection under Engineering notes in
       the README.
-- [ ] `nanometrix/viz.py`'s four figure-building functions (`overlay_figure`,
+- [x] `nanometrix/viz.py`'s four figure-building functions (`overlay_figure`,
       `distribution_figure`, `shape_figure`, and whichever draws the report
       panel) have no direct tests -- only indirectly, via the app smoke
       tests and `test_pipeline_smoke.py`'s `report()` string check. Add
@@ -303,6 +303,18 @@ placeholder or no-op commits.
       and assert it returns a `matplotlib.figure.Figure` with the expected
       number of axes/artists, without raising on edge cases such as a
       single particle or an empty particle table.
+      `viz.py` only defines three figure-building functions, not four: the
+      "report panel" is `AnalysisResult.report()` / `metrics.format_report()`,
+      which render a text report, not a `Figure` -- already covered by
+      existing tests, so there was no fourth function to add here. Added
+      `tests/test_viz.py`, calling `overlay_figure`, `distribution_figure`
+      and `shape_figure` directly on small synthetic particle data (disks
+      drawn into labelled arrays, as `tests/test_metrics.py` already does)
+      and asserting axis/artist counts (contour lines, colorbar presence,
+      histogram/fit/percentile lines, scatter point counts), including the
+      single-particle, empty-table, mismatched-diameters and uncalibrated
+      edge cases. 16 new tests, full suite now 155. See the new "Direct
+      `viz.py` tests" subsection under Engineering notes in the README.
 - [ ] `cli.py --check`'s `TesseractCheck`/`check_tesseract()` probe (see the
       "Environment check" README section) is OCR-specific. There is no
       equivalent fast pre-flight check for whether OpenCV's own native
