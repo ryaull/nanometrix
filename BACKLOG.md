@@ -315,7 +315,7 @@ placeholder or no-op commits.
       single-particle, empty-table, mismatched-diameters and uncalibrated
       edge cases. 16 new tests, full suite now 155. See the new "Direct
       `viz.py` tests" subsection under Engineering notes in the README.
-- [ ] `cli.py --check`'s `TesseractCheck`/`check_tesseract()` probe (see the
+- [x] `cli.py --check`'s `TesseractCheck`/`check_tesseract()` probe (see the
       "Environment check" README section) is OCR-specific. There is no
       equivalent fast pre-flight check for whether OpenCV's own native
       dependencies (`libgl1`/`libglib2.0-0`, per the Dockerfile) are present
@@ -323,6 +323,29 @@ placeholder or no-op commits.
       import, before `cli.py` even starts parsing arguments. Investigate
       whether a clear, actionable message can be raised at that import site
       instead.
+      A `--check`-style pre-flight probe doesn't actually fit here: Tesseract
+      is optional (every OCR call site already degrades gracefully without
+      it), but OpenCV is a hard, unconditional dependency of both
+      `calibration.py` and `segmentation.py`, so there's no
+      reduced-functionality path to check ahead of, and `from nanometrix
+      import ...` has already succeeded or failed before `cli.py`'s argparse
+      -- `--check` included -- gets a chance to run at all. What *can* be
+      fixed is the message: added `nanometrix/_native_deps.py`'s
+      `require_cv2()`, the one place both modules now import `cv2` through
+      (`cv2 = require_cv2()`, replacing a bare `import cv2` in each), which
+      catches the `ImportError` and re-raises it naming the two actual
+      Debian/Ubuntu packages (`libgl1`, `libglib2.0-0`, matching the
+      Dockerfile), that it's a system package rather than a pip one, and a
+      pointer to CONTRIBUTING.md -- instead of a bare `ImportError:
+      libGL.so.1: cannot open shared object file` traceback. Verified with
+      the same `sys.modules["x"] = None` trick already used in
+      `test_cli_check.py` to simulate a missing `pytesseract` (this sandbox
+      has both real system packages installed, so the failure can't be
+      reproduced by actually removing them without breaking every other
+      cv2-dependent test). See the new "OpenCV import check" subsection under
+      Engineering notes in the README, the new "Common setup problems" entry
+      in CONTRIBUTING.md, and `tests/test_native_deps.py` (5 new tests, full
+      suite now 160).
 - [ ] `validate.py`'s experiments all use the classical watershed segmenter.
       Add a config knob (or a documented recipe) for swapping in an
       alternative boundary-detection step -- even a trivial one, like

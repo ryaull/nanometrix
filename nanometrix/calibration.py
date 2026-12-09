@@ -33,8 +33,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-import cv2
 import numpy as np
+
+from ._native_deps import require_cv2
+
+cv2 = require_cv2()
 
 # Conversion to nanometres. Tesseract routinely confuses the micro sign, so
 # several spellings of micrometre are accepted.

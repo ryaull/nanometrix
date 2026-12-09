@@ -35,11 +35,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import cv2
 import numpy as np
 from scipy import ndimage as ndi
 from skimage.feature import peak_local_max
 from skimage.segmentation import watershed
+
+from ._native_deps import require_cv2
+
+cv2 = require_cv2()
 
 
 @dataclass

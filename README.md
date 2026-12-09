@@ -235,6 +235,8 @@ nanometrix/
   metrics.py        per-particle descriptors, log-normal fit, D32/D43, SSA
   viz.py            annotated overlay, size distribution, shape plots
   pipeline.py       end-to-end orchestration
+  io.py             shared image-file decoding (cli.py + app.py)
+  _native_deps.py   wraps `import cv2` with a clear error if it fails
 cli.py              batch command line
 app.py              Streamlit web interface
 validate.py         the ground-truth experiments above
@@ -376,7 +378,9 @@ surfaced five pre-existing errors confined to `synth.py`, all now fixed:
   annotation on the first assignment.
 
 `mypy --ignore-missing-imports --follow-imports=silent nanometrix/` now
-reports zero issues across all 8 source files. None of this changed
+reports zero issues across all 9 source files (`nanometrix/_native_deps.py`,
+added later for the "OpenCV import check" item below, keeps a clean bill
+too). None of this changed
 `synth.py`'s runtime behaviour (verified with the existing pytest suite plus
 a manual `generate()` smoke check); it's purely type-checker bookkeeping in
 the synthetic-micrograph generator used for testing and validation, not the
@@ -623,6 +627,51 @@ wrapper that prints it and maps `ok` to an exit code. See
 `pytesseract` import and a `tesseract_cmd` that can't be launched) alongside
 the real working-install case already exercised by every other OCR test in
 the suite.
+
+### OpenCV import check
+
+`--check` above is a *pre-flight* probe: it runs before anything depends on
+Tesseract, because every OCR call site already degrades gracefully without
+it. OpenCV (`cv2`) has no equivalent -- `calibration.py` and
+`segmentation.py` both need it unconditionally -- so there's no
+reduced-functionality path to probe ahead of, and no point adding a
+`--check`-style flag for it: `from nanometrix import ...` has already
+either imported `cv2` successfully or failed before `cli.py`'s argparse (or
+Streamlit) gets a chance to run anything, `--check` included. On a machine
+missing the system packages `opencv-python` needs at import time even for
+headless use (`libgl1`, `libglib2.0-0` -- see the Dockerfile), that failure
+used to surface as a bare `ImportError: libGL.so.1: cannot open shared
+object file: No such file or directory`, as a raw traceback, with nothing
+to say it's a missing *system* package rather than a missing pip package or
+a nanometrix bug.
+
+`nanometrix/_native_deps.py`'s `require_cv2()` is now the one place both
+modules import `cv2` through (`cv2 = require_cv2()`, replacing a bare
+`import cv2` in each), so that `ImportError` is caught and re-raised with
+the package names and the fix attached, still naming the original
+underlying error rather than hiding it:
+
+```
+nanometrix needs OpenCV (cv2), but it failed to import: libGL.so.1: cannot
+open shared object file: No such file or directory
+this is almost always a missing SYSTEM package, not a missing pip package:
+opencv-python needs libGL.so.1 and glib at import time, even for headless
+use with no display. On Debian/Ubuntu: 'apt-get install -y libgl1
+libglib2.0-0' (the exact two packages the bundled Dockerfile installs for
+this reason -- or use that image directly). See CONTRIBUTING.md's 'Common
+setup problems' section.
+```
+
+This sandbox already has both system packages installed, so the missing
+case can't be reproduced by actually uninstalling anything without taking
+down every other cv2-dependent test in the suite; `tests/test_native_deps.py`
+instead uses the same `sys.modules[name] = None` trick `test_cli_check.py`
+already uses for a missing `pytesseract` (setting `sys.modules["cv2"] =
+None` makes a plain `import cv2` raise `ImportError` the same way a missing
+shared library would) to pin the message, that the original exception is
+preserved as `__cause__`, and that both `calibration.py` and
+`segmentation.py` go through this one wrapped import rather than each
+risking a bare one of their own.
 
 ### App smoke tests
 

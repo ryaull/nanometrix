@@ -133,6 +133,21 @@ useful smoke-test coverage for anything touching `segmentation.py`,
 
 ## Common setup problems
 
+- **`ImportError: nanometrix needs OpenCV (cv2), but it failed to import: ...
+  libGL.so.1: cannot open shared object file`** (or `libgobject`,
+  `libglib`) — `opencv-python` is installed (`pip` succeeded), but the
+  system shared libraries it dynamically links against at import time
+  aren't, even though NanoMetrix never opens a display. This is a *system*
+  package, not a pip package:
+  ```bash
+  sudo apt install libgl1 libglib2.0-0   # Debian/Ubuntu -- see the Dockerfile
+  ```
+  or use the bundled Docker image, which already installs both (see "Docker
+  image" under Engineering notes in the README). Unlike Tesseract below,
+  OpenCV has no fallback mode — nothing in NanoMetrix runs without it — so
+  this fails immediately on `import nanometrix`, before `cli.py` parses any
+  arguments (including `--check`); see the README's "OpenCV import check"
+  section for exactly what message you'll see and why.
 - **`pytesseract.pytesseract.TesseractNotFoundError`** — the Tesseract
   *binary* isn't installed or isn't on `PATH`; see step 3. This is the
   single most common first-run error.
