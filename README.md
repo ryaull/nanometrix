@@ -144,6 +144,41 @@ against this exact sweep to trade a few points of high-density recall for
 better size accuracy and precision; see "Watershed peak-distance tuning"
 under Engineering notes.
 
+**Boundary-detection step swap** — "Possible extensions" below claims this
+harness doesn't care which segmenter produces the particle labels. Here is
+that claim exercised, not just stated: the exact same packing-density images
+above, re-scored with the watershed split disabled
+(`SegmentationParams(split_touching=False)`, the trivial alternative the
+backlog named) instead of its default `True`, so a touching cluster is
+reported as one merged blob rather than being separated:
+
+| Coverage | Recall (watershed / no split) | Size error (watershed / no split) | Circularity (watershed / no split) |
+|---|---|---|---|
+| 7% | 100.0% / 88.9% | 1.65% / 1.84% | 0.957 / 0.920 |
+| 15% | 100.0% / 93.5% | 1.36% / 1.50% | 0.950 / 0.948 |
+| 28% | 98.2% / 92.4% | 1.22% / 1.28% | 0.949 / 0.938 |
+| 44% | 99.2% / 79.7% | 0.72% / 1.68% | 0.946 / 0.911 |
+| 60% | 97.6% / 53.7% | 0.94% / 2.51% | 0.935 / 0.854 |
+| 68% | 88.8% / 31.1% | 1.80% / 2.83% | 0.891 / 0.824 |
+| 71% | 86.5% / 24.2% | 2.06% / 3.18% | 0.880 / 0.814 |
+
+Even at low density the two aren't identical — a pair that merely touches,
+left unsplit, occasionally fails the minimum-solidity shape filter and is
+rejected rather than mis-measured, which is why "no split" already trails by
+a few points of recall at 7% coverage, where almost nothing is actually
+touching. The real story is how fast that gap widens with density: recall
+for "no split" collapses from 88.9% to 24.2% as coverage rises from 7% to
+71%, while watershed alone only falls to 86.5% over the same range. Size
+error, by contrast, barely moves for "no split" (1.84% → 3.18%) — not because
+fused clusters are sized well, but because most of them are rejected outright
+by the solidity/area filters rather than measured as one oversized particle,
+so they never reach the size-error column at all. `SegmentationParams` is
+the entire seam this needed: swapping in a learned segmenter (U-Net, SAM)
+instead of disabling a parameter means producing a `labels` array the same
+shape as `segment()`'s and handing it to the rest of the pipeline the same
+way — nothing in `evaluate()` or `match_particles()` changes either way. See
+`exp_boundary_detector()` in `validate.py`.
+
 **Spatial resolution** — how few pixels a particle can span:
 
 | Diameter (px) | Size error |
@@ -738,6 +773,9 @@ pixel units). 16 new tests, full suite now 155.
 
 Swap the classical segmenter for a U-Net or SAM-based one and re-run
 `validate.py` unchanged — the harness is model-agnostic, so the comparison is
-apples to apples. Other directions: 3D size from tilt series, automatic
-aggregate classification, and validation against the public NFFA-EUROPE SEM
-dataset (~21,000 annotated nanoscience micrographs).
+apples to apples. "Boundary-detection step swap" under Validation is a worked
+example of exactly this, using the trivial case (disabling the watershed
+split) rather than a trained model, but through the identical harness code
+path a real one would use. Other directions: 3D size from tilt series,
+automatic aggregate classification, and validation against the public
+NFFA-EUROPE SEM dataset (~21,000 annotated nanoscience micrographs).

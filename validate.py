@@ -24,6 +24,11 @@ What is measured
 6. Occlusion, i.e. how much a particle genuinely hidden behind a nearer
    neighbour (not merely clipped by the frame, which is excluded from every
    other measurement here) biases the size and shape reported for it.
+7. Boundary-detection step swap: the classical watershed split against the
+   trivial alternative of disabling it, across the same packing-density
+   sweep as (2) -- a worked example showing this harness does not care which
+   segmenter produced the particle labels, backing the "Possible extensions"
+   claim in the README with an actual comparison instead of only a sentence.
 
 Run:  python validate.py            (full)
       python validate.py --quick    (fewer seeds)
@@ -143,8 +148,8 @@ def evaluate(cfg: SynthConfig, refine: bool = False, params=None) -> dict | None
 # experiments
 # --------------------------------------------------------------------------
 
-def _run(configs, refine=False) -> pd.DataFrame:
-    rows = [evaluate(c, refine=refine) for c in configs]
+def _run(configs, refine=False, params=None) -> pd.DataFrame:
+    rows = [evaluate(c, refine=refine, params=params) for c in configs]
     return pd.DataFrame([r for r in rows if r is not None])
 
 
@@ -160,13 +165,19 @@ def exp_baseline(seeds: int) -> pd.DataFrame:
     return _run(cfgs)
 
 
-def exp_density(seeds: int) -> pd.DataFrame:
+def exp_density(seeds: int, params=None) -> pd.DataFrame:
+    """Packing-density sweep. `params` lets a caller swap out the whole
+    segmentation stage (see `exp_boundary_detector` below) while reusing
+    exactly the same (seed, config) grid -- and therefore exactly the same
+    rendered images -- as the default run, so the only thing that can differ
+    between two calls is the segmenter itself.
+    """
     cfgs = [
         SynthConfig(seed=200 + s, modality="SEM", median_diameter_nm=40,
                     nm_per_px=0.5, n_particles=n)
         for n in (12, 25, 45, 70, 100, 130, 160) for s in range(seeds)
     ]
-    return _run(cfgs)
+    return _run(cfgs, params=params)
 
 
 def exp_resolution(seeds: int) -> pd.DataFrame:
@@ -240,6 +251,33 @@ def exp_refinement_density20(seeds: int) -> tuple[pd.DataFrame, pd.DataFrame]:
     n_particles-to-coverage mapping.
     """
     return exp_refinement(seeds, n_particles=34, seed_base=600)
+
+
+def exp_boundary_detector(seeds: int) -> pd.DataFrame:
+    """Worked example for the README's "Possible extensions" claim that
+    `validate.py`'s harness is agnostic to the boundary-detection step, not
+    just a sentence asserting it.
+
+    The classical watershed split (`SegmentationParams.split_touching=True`,
+    the default every other experiment here uses) is swapped for the
+    trivial alternative the backlog item names: disabling the split
+    entirely, so a cluster of touching particles is reported as one merged
+    blob instead of being separated. A learned segmenter (U-Net/SAM) would
+    be swapped in exactly the same way -- `analyze(..., params=...)` is the
+    pipeline's one hook for the whole segmentation stage -- since neither
+    `evaluate()` nor `match_particles()` below needs to change for either
+    swap; that is the actual thing "model-agnostic" claims, and this is the
+    worked example of it.
+
+    Reuses `exp_density`'s exact (seed, config) grid, so the rendered images
+    are bit-for-bit identical to the ones already scored in the "packing
+    density" experiment -- the only difference between that result and this
+    one is the segmenter, not the data. The two strategies are identical
+    until particles actually start touching, so sweeping packing density
+    (rather than a single point) is what makes the effect visible at all.
+    """
+    from nanometrix.segmentation import SegmentationParams
+    return exp_density(seeds, params=SegmentationParams(split_touching=False))
 
 
 OCCLUSION_BIN_EDGES = [-0.001, 0.01, 0.15, 0.35, 1.001]
@@ -425,20 +463,22 @@ def main() -> int:
     print("Running validation. Every number below is measured against a "
           "ground truth\nthe generator chose, not against a human annotation.\n")
 
-    print("[1/7] baseline accuracy ...")
+    print("[1/8] baseline accuracy ...")
     baseline = exp_baseline(seeds)
-    print("[2/7] packing density ...")
+    print("[2/8] packing density ...")
     density = exp_density(seeds)
-    print("[3/7] spatial resolution ...")
+    print("[3/8] spatial resolution ...")
     resolution = exp_resolution(seeds)
-    print("[4/7] electron dose ...")
+    print("[4/8] electron dose ...")
     noise = exp_noise(seeds)
-    print("[5/7] boundary criterion A/B (~40% coverage) ...")
+    print("[5/8] boundary criterion A/B (~40% coverage) ...")
     ref_off, ref_on = exp_refinement(seeds)
-    print("[6/7] boundary criterion A/B (~20% coverage) ...")
+    print("[6/8] boundary criterion A/B (~20% coverage) ...")
     ref_off_d20, ref_on_d20 = exp_refinement_density20(seeds)
-    print("[7/7] occlusion (hidden behind a neighbour, not frame-clipped) ...")
+    print("[7/8] occlusion (hidden behind a neighbour, not frame-clipped) ...")
     occlusion = exp_occlusion(seeds)
+    print("[8/8] boundary-detection step swap (split_touching=False) ...")
+    no_split = exp_boundary_detector(seeds)
 
     pd.concat([
         baseline.assign(experiment="baseline"),
@@ -449,6 +489,7 @@ def main() -> int:
         ref_on.assign(experiment="refine_on"),
         ref_off_d20.assign(experiment="refine_off_density20"),
         ref_on_d20.assign(experiment="refine_on_density20"),
+        no_split.assign(experiment="density_no_split"),
     ], ignore_index=True).to_csv(out / "validation_results.csv", index=False)
     # Separate file: this experiment is per-*particle*, not per-image like
     # every row above, so it does not share their column schema.
@@ -479,6 +520,27 @@ def main() -> int:
     for _, r in g.iterrows():
         print(f"  {int(r['n_particles_cfg']):9d} {r['coverage']*100:8.1f}% "
               f"{r['recall']*100:7.1f}% {r['d50_err']:+8.2f}% {r['mape']:8.2f}%")
+
+    print(f"\n{line}\nBOUNDARY-DETECTION STEP SWAP: watershed split vs. "
+          f"split_touching=False\n{line}")
+    print("  Same images as PACKING DENSITY above (identical seeds/configs); "
+          "only the\n  segmentation params differ -- a worked example of "
+          "swapping the whole\n  boundary-detection step through the "
+          "unchanged validation harness.")
+    g_on = density.groupby("n_particles_cfg").agg(
+        coverage=("coverage", "mean"), recall=("recall", "mean"),
+        mape=("size_mape", "mean"), circ=("circularity", "mean")).reset_index()
+    g_off = no_split.groupby("n_particles_cfg").agg(
+        recall=("recall", "mean"), mape=("size_mape", "mean"),
+        circ=("circularity", "mean")).reset_index()
+    print(f"  {'particles':>9s} {'coverage':>9s} "
+          f"{'recall (on/off)':>17s} {'size err (on/off)':>20s} "
+          f"{'circ. (on/off)':>16s}")
+    for (_, ron), (_, roff) in zip(g_on.iterrows(), g_off.iterrows()):
+        print(f"  {int(ron['n_particles_cfg']):9d} {ron['coverage']*100:8.1f}% "
+              f"{ron['recall']*100:8.1f}%/{roff['recall']*100:<6.1f}% "
+              f"{ron['mape']:9.2f}%/{roff['mape']:<8.2f}% "
+              f"{ron['circ']:7.3f}/{roff['circ']:<7.3f}")
 
     print(f"\n{line}\nSPATIAL RESOLUTION\n{line}")
     g = resolution.groupby("diameter_px").agg(

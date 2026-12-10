@@ -346,13 +346,61 @@ placeholder or no-op commits.
       Engineering notes in the README, the new "Common setup problems" entry
       in CONTRIBUTING.md, and `tests/test_native_deps.py` (5 new tests, full
       suite now 160).
-- [ ] `validate.py`'s experiments all use the classical watershed segmenter.
+- [x] `validate.py`'s experiments all use the classical watershed segmenter.
       Add a config knob (or a documented recipe) for swapping in an
       alternative boundary-detection step -- even a trivial one, like
       disabling the watershed split entirely (`split_touching=False`) run
       through the same validation harness -- so "Possible extensions"'s
       claim that the harness is model-agnostic has an actual worked example
       in the repo, not just a sentence in the README.
+      The config knob already existed (`SegmentationParams.split_touching`,
+      added with the watershed-tuning item) but no experiment or test ever
+      exercised it as a *different segmenter*, so the "model-agnostic" claim
+      had nothing backing it. Added `exp_boundary_detector()` to
+      `validate.py`: it re-scores the exact same (seed, config) packing-
+      density grid `exp_density()` already uses -- so the rendered images are
+      bit-for-bit identical -- with `split_touching=False` instead of the
+      default `True`, isolating the segmenter as the only variable. Wired in
+      as step [8/8] of `main()`, printed as a new "BOUNDARY-DETECTION STEP
+      SWAP" report section, and written to `validation_results.csv` under
+      `experiment="density_no_split"`. Ran the real full suite (5 seeds) and
+      recorded the measured numbers -- not invented ones -- in a new
+      "Boundary-detection step swap" README subsection under Validation:
+      recall for "no split" collapses from 88.9% to 24.2% as coverage rises
+      from 7% to 71%, while watershed alone only falls to 86.5%; updated
+      "Possible extensions" to point at this worked example instead of
+      asserting the claim bare. Added direct regression tests,
+      `tests/test_segmentation_split_touching.py` (4 new tests, full suite
+      now 164), pinning `split_touching`'s actual effect at the `segment()`
+      level (separates a touching pair when `True`, merges it when `False`,
+      agrees with `True` when nothing touches) independent of the synthetic-
+      micrograph machinery -- there was no direct test of this knob at all
+      before, only indirect coverage through whatever a real image's
+      watershed happened to decide.
 
 When this list empties, add 2-3 new concrete, genuinely useful items here
 (not busywork) before implementing the next one.
+
+- [ ] `exp_boundary_detector()` only swaps the trivial `split_touching=False`
+      alternative, which is a config change, not a different segmenter. Add
+      a genuinely separate (if simple) boundary-detection implementation --
+      e.g. a classical contour-based splitter (watershed on the raw distance
+      transform with no peak smoothing, or a connected-components-plus-
+      erosion splitter) -- behind the same `analyze(params=...)` seam, so the
+      harness has been exercised against code that does not live inside
+      `segmentation.py` at all, not just one of its own parameters.
+- [ ] `cli.py`'s `--workers` flag parallelises across images but not within
+      one large image; a single very high-resolution micrograph with many
+      particles still runs single-threaded end to end. Profile where time
+      actually goes on a large synthetic image (CLAHE/denoise vs. watershed
+      vs. per-particle measurement) before assuming splitting the image into
+      tiles would help, since tiling a watershed stage incorrectly would
+      silently reintroduce the touching-particle bias this tool exists to
+      avoid.
+- [ ] `app.py`'s Streamlit UI has no way to adjust `SegmentationParams`
+      (polarity, watershed peak-distance fraction, min/max particle area,
+      etc.) -- every knob `cli.py` exposes via its own flags is fixed at the
+      default in the web UI. Add a collapsed "Advanced" sidebar section
+      exposing the handful of parameters most worth tuning per-sample
+      (peak_min_distance_frac, min_area_px, min_solidity), with the README's
+      existing guidance on what each one trades off surfaced as help text.
