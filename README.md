@@ -179,6 +179,34 @@ shape as `segment()`'s and handing it to the rest of the pipeline the same
 way — nothing in `evaluate()` or `match_particles()` changes either way. See
 `exp_boundary_detector()` in `validate.py`.
 
+Disabling the split is a config change inside `segmentation.py`, though, not
+a different segmenter — the next table is that, for real: the same images a
+third time, now with `SegmentationParams.split_fn` pointed at
+`nanometrix.contact_splitters.erosion_split`, a classical
+connected-components-plus-erosion splitter whose code lives entirely outside
+`segmentation.py` (it never calls `skimage`'s `watershed()` or
+`peak_local_max()`):
+
+| Coverage | Recall (watershed / erosion) | Size error (watershed / erosion) | Circularity (watershed / erosion) |
+|---|---|---|---|
+| 7% | 100.0% / 100.0% | 1.65% / 1.65% | 0.957 / 0.914 |
+| 28% | 98.2% / 95.8% | 1.22% / 1.14% | 0.949 / 0.959 |
+| 44% | 99.2% / 92.5% | 0.72% / 0.81% | 0.946 / 0.915 |
+| 60% | 97.6% / 89.4% | 0.94% / 1.07% | 0.935 / 0.883 |
+| 68% | 88.8% / 63.4% | 1.80% / 1.85% | 0.891 / 0.821 |
+| 71% | 86.5% / 64.0% | 2.06% / 1.88% | 0.880 / 0.838 |
+
+Erosion-based splitting actually tracks watershed closely up to moderate
+density — at 7% coverage it matches watershed's recall exactly, and size
+error stays within a few tenths of a percent through 60% coverage — then
+falls off faster once particles are packed tightly enough that the erosion
+step can no longer tell two touching cores apart (recall 63.4% vs
+watershed's 88.8% at 71% coverage). That crossover is the real content of
+"a simpler boundary detector": cheap and genuinely competitive away from
+heavy packing, worse than watershed exactly where splitting is hardest. See
+"External boundary-detection seam" under Engineering notes, and
+`exp_boundary_detector_erosion()` in `validate.py`.
+
 **Spatial resolution** — how few pixels a particle can span:
 
 | Diameter (px) | Size error |
@@ -769,13 +797,70 @@ sizes rather than mismatching labels to diameters), and an uncalibrated
 table (`ecd_nm` all `NaN`, so `shape_figure` falls back to `ecd_px` and
 pixel units). 16 new tests, full suite now 155.
 
+### External boundary-detection seam
+
+`exp_boundary_detector()` (see "Boundary-detection step swap" under
+Validation) backed the "Possible extensions" claim that `validate.py`'s
+harness doesn't care which segmenter produced the particle labels — but it
+only ever flipped `SegmentationParams.split_touching` to `False`, disabling
+the *existing* watershed splitter. That is a config change inside
+`segmentation.py`, not evidence that a genuinely separate implementation can
+sit behind the same seam.
+
+`segmentation.py`'s own split step is now pulled out into its own function,
+`_split_watershed(binary, radius_px, params)`, and `SegmentationParams`
+grows a `split_fn` field: `None` (the default) keeps using
+`_split_watershed`, exactly as before, but setting it to any other callable
+with the same `(binary, radius_px, params) -> labels` signature swaps in a
+different contact-splitting algorithm — through `analyze(image, params=...)`
+unchanged, no new top-level argument needed. `split_touching` still decides
+*whether* to split at all; `split_fn` decides *how*, once splitting is on.
+
+`nanometrix/contact_splitters.py` is the worked example: `erosion_split`, a
+classical connected-components-plus-erosion splitter (one of the two
+alternatives the backlog item itself suggested). It erodes the binary mask
+by roughly a particle radius (`SegmentationParams.erosion_radius_frac`,
+default 0.35, playing the same role `peak_min_distance_frac` plays for
+watershed) so that touching particles' narrow necks disappear before their
+interiors do, labels the surviving connected components as seeds, then
+assigns every foreground pixel of the *original*, un-eroded mask to its
+nearest seed with one call to `scipy.ndimage.distance_transform_edt`'s
+index-returning mode — a nearest-seed (Voronoi-style) growth, not a flood.
+It calls neither `skimage.segmentation.watershed` nor
+`skimage.feature.peak_local_max`, and does not import `segmentation.py` at
+all (it reads `erosion_radius_frac` off whatever `params` object it is
+given via `getattr`, with the same 0.35 fallback, so it has no runtime
+dependency on `SegmentationParams` either). When erosion removes a
+particle's seed entirely — too large an `erosion_radius_frac` relative to
+the particle — it falls back to one seed per surviving un-eroded component
+rather than silently dropping the particle.
+
+Verified both in isolation and through the pipeline: `tests/test_contact_splitters.py` (10 new tests, full suite now 174) pins `erosion_split()`'s
+own behaviour directly on synthetic binary masks (separates a modestly
+touching pair, leaves a deeply-overlapping pair merged — a genuine, expected
+limitation relative to watershed, not a bug — never touches pixels outside
+the input mask, and falls back correctly under over-erosion), and separately
+confirms `segment(image, params=SegmentationParams(split_fn=erosion_split))`
+produces sane, contiguous labels end to end while `split_fn=None` remains
+bit-for-bit identical to the pre-existing watershed path (confirmed by
+re-running the full pre-existing suite after the refactor: all 164
+previously-passing tests still pass, unchanged). `exp_boundary_detector_erosion()` in `validate.py` runs this splitter through the same
+packing-density sweep `exp_boundary_detector()` uses for the
+`split_touching=False` comparison; the measured numbers are in
+"Boundary-detection step swap" under Validation.
+
 ## Possible extensions
 
 Swap the classical segmenter for a U-Net or SAM-based one and re-run
 `validate.py` unchanged — the harness is model-agnostic, so the comparison is
-apples to apples. "Boundary-detection step swap" under Validation is a worked
-example of exactly this, using the trivial case (disabling the watershed
-split) rather than a trained model, but through the identical harness code
-path a real one would use. Other directions: 3D size from tilt series,
+apples to apples. "Boundary-detection step swap" under Validation has two
+worked examples of exactly this through the identical harness code path a
+real model would use: the trivial case (disabling the watershed split) and,
+now, a genuinely independent classical splitter
+(`nanometrix.contact_splitters.erosion_split`, wired in through
+`SegmentationParams.split_fn` — see "External boundary-detection seam" under
+Engineering notes) that doesn't live inside `segmentation.py` at all. A
+learned segmenter would plug into that same `split_fn` seam. Other
+directions: 3D size from tilt series,
 automatic aggregate classification, and validation against the public
 NFFA-EUROPE SEM dataset (~21,000 annotated nanoscience micrographs).

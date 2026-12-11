@@ -381,7 +381,7 @@ placeholder or no-op commits.
 When this list empties, add 2-3 new concrete, genuinely useful items here
 (not busywork) before implementing the next one.
 
-- [ ] `exp_boundary_detector()` only swaps the trivial `split_touching=False`
+- [x] `exp_boundary_detector()` only swaps the trivial `split_touching=False`
       alternative, which is a config change, not a different segmenter. Add
       a genuinely separate (if simple) boundary-detection implementation --
       e.g. a classical contour-based splitter (watershed on the raw distance
@@ -389,6 +389,27 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       erosion splitter) -- behind the same `analyze(params=...)` seam, so the
       harness has been exercised against code that does not live inside
       `segmentation.py` at all, not just one of its own parameters.
+      Pulled `segmentation.py`'s inline watershed split out into its own
+      function (`_split_watershed`) and gave `SegmentationParams` a new
+      `split_fn` field: `None` (default) keeps the exact existing watershed
+      behaviour; any other `(binary, radius_px, params) -> labels` callable
+      swaps in a different splitter through the unchanged
+      `analyze(image, params=...)` seam. Added the connected-components-
+      plus-erosion alternative the item itself suggested, in a brand new
+      `nanometrix/contact_splitters.py` (`erosion_split`) that calls neither
+      `skimage.segmentation.watershed` nor `skimage.feature.peak_local_max`
+      and does not import `segmentation.py`. Verified the refactor changed
+      nothing by default: full pre-existing suite (164 tests) still passes
+      unchanged, and `exp_boundary_detector()`'s own numbers are bit-for-bit
+      identical before and after. Added `tests/test_contact_splitters.py`
+      (10 new tests, full suite now 174) and `exp_boundary_detector_erosion()`
+      in `validate.py`, run through the full validation suite (5 seeds) for
+      real measured numbers -- erosion-based splitting matches watershed
+      almost exactly up to ~60% packing-density coverage, then falls behind
+      at high density (64.0% recall vs watershed's 86.5% at 71% coverage).
+      See the new "External boundary-detection seam" subsection under
+      Engineering notes in the README, and the second table under "Boundary-
+      detection step swap" in Validation.
 - [ ] `cli.py`'s `--workers` flag parallelises across images but not within
       one large image; a single very high-resolution micrograph with many
       particles still runs single-threaded end to end. Profile where time

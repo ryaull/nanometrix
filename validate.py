@@ -29,6 +29,9 @@ What is measured
    sweep as (2) -- a worked example showing this harness does not care which
    segmenter produced the particle labels, backing the "Possible extensions"
    claim in the README with an actual comparison instead of only a sentence.
+8. The same swap again, this time against a genuinely independent splitter
+   (`nanometrix.contact_splitters.erosion_split`) whose code does not live
+   inside segmentation.py at all, not just one of its own parameters.
 
 Run:  python validate.py            (full)
       python validate.py --quick    (fewer seeds)
@@ -280,6 +283,32 @@ def exp_boundary_detector(seeds: int) -> pd.DataFrame:
     return exp_density(seeds, params=SegmentationParams(split_touching=False))
 
 
+def exp_boundary_detector_erosion(seeds: int) -> pd.DataFrame:
+    """A second worked example of the same claim, this time swapping in code
+    that does not live inside `segmentation.py` at all, not just one of its
+    own parameters.
+
+    `exp_boundary_detector` above only ever flips
+    `SegmentationParams.split_touching` to disable the *existing* watershed
+    splitter -- a config change, not a different segmenter. This instead
+    hands `SegmentationParams.split_fn` an independent implementation,
+    `nanometrix.contact_splitters.erosion_split` (a classical
+    connected-components-plus-erosion splitter -- see its module docstring),
+    which never calls `skimage.segmentation.watershed` or
+    `skimage.feature.peak_local_max`. `evaluate()` and `match_particles()`
+    still do not change for this swap either, which is the actual thing
+    "the harness is model-agnostic" claims -- a learned segmenter (U-Net,
+    SAM) would be wired in through the exact same `split_fn` seam.
+
+    Reuses `exp_density`'s exact (seed, config) grid, like
+    `exp_boundary_detector`, so all three boundary-detection strategies are
+    scored against bit-for-bit identical rendered images.
+    """
+    from nanometrix.contact_splitters import erosion_split
+    from nanometrix.segmentation import SegmentationParams
+    return exp_density(seeds, params=SegmentationParams(split_fn=erosion_split))
+
+
 OCCLUSION_BIN_EDGES = [-0.001, 0.01, 0.15, 0.35, 1.001]
 OCCLUSION_BIN_LABELS = ["none (<1%)", "light (1-15%)", "moderate (15-35%)",
                         "heavy (>35%)"]
@@ -463,22 +492,24 @@ def main() -> int:
     print("Running validation. Every number below is measured against a "
           "ground truth\nthe generator chose, not against a human annotation.\n")
 
-    print("[1/8] baseline accuracy ...")
+    print("[1/9] baseline accuracy ...")
     baseline = exp_baseline(seeds)
-    print("[2/8] packing density ...")
+    print("[2/9] packing density ...")
     density = exp_density(seeds)
-    print("[3/8] spatial resolution ...")
+    print("[3/9] spatial resolution ...")
     resolution = exp_resolution(seeds)
-    print("[4/8] electron dose ...")
+    print("[4/9] electron dose ...")
     noise = exp_noise(seeds)
-    print("[5/8] boundary criterion A/B (~40% coverage) ...")
+    print("[5/9] boundary criterion A/B (~40% coverage) ...")
     ref_off, ref_on = exp_refinement(seeds)
-    print("[6/8] boundary criterion A/B (~20% coverage) ...")
+    print("[6/9] boundary criterion A/B (~20% coverage) ...")
     ref_off_d20, ref_on_d20 = exp_refinement_density20(seeds)
-    print("[7/8] occlusion (hidden behind a neighbour, not frame-clipped) ...")
+    print("[7/9] occlusion (hidden behind a neighbour, not frame-clipped) ...")
     occlusion = exp_occlusion(seeds)
-    print("[8/8] boundary-detection step swap (split_touching=False) ...")
+    print("[8/9] boundary-detection step swap (split_touching=False) ...")
     no_split = exp_boundary_detector(seeds)
+    print("[9/9] boundary-detection step swap (external erosion splitter) ...")
+    erosion = exp_boundary_detector_erosion(seeds)
 
     pd.concat([
         baseline.assign(experiment="baseline"),
@@ -490,6 +521,7 @@ def main() -> int:
         ref_off_d20.assign(experiment="refine_off_density20"),
         ref_on_d20.assign(experiment="refine_on_density20"),
         no_split.assign(experiment="density_no_split"),
+        erosion.assign(experiment="density_erosion_split"),
     ], ignore_index=True).to_csv(out / "validation_results.csv", index=False)
     # Separate file: this experiment is per-*particle*, not per-image like
     # every row above, so it does not share their column schema.
@@ -541,6 +573,25 @@ def main() -> int:
               f"{ron['recall']*100:8.1f}%/{roff['recall']*100:<6.1f}% "
               f"{ron['mape']:9.2f}%/{roff['mape']:<8.2f}% "
               f"{ron['circ']:7.3f}/{roff['circ']:<7.3f}")
+
+    print(f"\n{line}\nBOUNDARY-DETECTION STEP SWAP: watershed split vs. "
+          f"external erosion splitter\n{line}")
+    print("  Same images again, but this time swapped against "
+          "`SegmentationParams.split_fn`\n  =\n  "
+          "nanometrix.contact_splitters.erosion_split -- code that does not "
+          "live inside\n  segmentation.py at all, unlike the "
+          "split_touching=False toggle above.")
+    g_ero = erosion.groupby("n_particles_cfg").agg(
+        recall=("recall", "mean"), mape=("size_mape", "mean"),
+        circ=("circularity", "mean")).reset_index()
+    print(f"  {'particles':>9s} {'coverage':>9s} "
+          f"{'recall (ws/ero)':>17s} {'size err (ws/ero)':>20s} "
+          f"{'circ. (ws/ero)':>16s}")
+    for (_, ron), (_, rero) in zip(g_on.iterrows(), g_ero.iterrows()):
+        print(f"  {int(ron['n_particles_cfg']):9d} {ron['coverage']*100:8.1f}% "
+              f"{ron['recall']*100:8.1f}%/{rero['recall']*100:<6.1f}% "
+              f"{ron['mape']:9.2f}%/{rero['mape']:<8.2f}% "
+              f"{ron['circ']:7.3f}/{rero['circ']:<7.3f}")
 
     print(f"\n{line}\nSPATIAL RESOLUTION\n{line}")
     g = resolution.groupby("diameter_px").agg(
