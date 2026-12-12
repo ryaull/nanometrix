@@ -410,7 +410,7 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       See the new "External boundary-detection seam" subsection under
       Engineering notes in the README, and the second table under "Boundary-
       detection step swap" in Validation.
-- [ ] `cli.py`'s `--workers` flag parallelises across images but not within
+- [x] `cli.py`'s `--workers` flag parallelises across images but not within
       one large image; a single very high-resolution micrograph with many
       particles still runs single-threaded end to end. Profile where time
       actually goes on a large synthetic image (CLAHE/denoise vs. watershed
@@ -418,6 +418,30 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       tiles would help, since tiling a watershed stage incorrectly would
       silently reintroduce the touching-particle bias this tool exists to
       avoid.
+      Added `profile_pipeline.py`, which profiles `analyze()` with `cProfile`
+      on a representative large image and attributes time to pipeline stage
+      by reading `pstats`' call-graph data directly (distinguishing, e.g.,
+      `segment()`'s own `reg.solidity` calls in its rejection-filter loop
+      from `measure_particles()`'s separate calls to the same property,
+      rather than merging the two call sites). Measured on a 4096x3072 px
+      (12.6 MP) image with 1,100 placed particles (mean of 3 seeds): contact
+      splitting (distance transform + watershed) 33.2%, per-particle
+      measurement 37.5%, shape/border rejection filtering 16.7%, OCR 5.7%,
+      preprocessing 4.1% -- i.e. the two stages that actually dominate a
+      large image are also the two least safe to tile naively (watershed
+      needs the whole connected region; `regionprops`-based measurement's
+      cost is driven by particle count, not by being handed one large array
+      instead of several tiles), so tiling the *image* was not the right
+      fix. The safe seam for parallelising one huge image, if ever needed,
+      is segmenting once and then splitting the *final particle labels*
+      (not the image) across workers for the already-independent per-particle
+      steps -- not implemented here, since this item's job was the profiling
+      question, not building that follow-up. See the new "Large-image
+      profiling (and why tiling isn't the fix)" subsection under Engineering
+      notes in the README, and `tests/test_profile_pipeline.py` (2 new tests,
+      full suite now 176), which pins the stage-attribution logic itself so
+      a future rename in `segmentation.py`/`metrics.py` fails loudly instead
+      of silently reporting 0.0s for a stage that still runs.
 - [ ] `app.py`'s Streamlit UI has no way to adjust `SegmentationParams`
       (polarity, watershed peak-distance fraction, min/max particle area,
       etc.) -- every knob `cli.py` exposes via its own flags is fixed at the
@@ -425,3 +449,28 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       exposing the handful of parameters most worth tuning per-sample
       (peak_min_distance_frac, min_area_px, min_solidity), with the README's
       existing guidance on what each one trades off surfaced as help text.
+- [ ] `profile_pipeline.py` found that `segmentation.py`'s `segment()` (in
+      its own shape/border rejection loop) and `metrics.py`'s
+      `measure_particles()` each independently call `reg.solidity` on every
+      surviving particle -- the same expensive convex-hull-based
+      point-in-polygon test computed twice per particle, ~17% of total
+      runtime on a large image by itself. Thread the value `segment()`
+      already computed through to `measure_particles()` (e.g. by having
+      `SegmentationResult` carry a label -> solidity map for kept particles)
+      instead of recomputing it, and confirm with a before/after timing run
+      that the duplicate work is actually gone.
+- [ ] `cli.py`'s `--confidence-threshold` and `analyze()`'s own fixed 0.45
+      warning both key off scale-bar OCR confidence, but there is no
+      equivalent check for segmentation quality itself (e.g. a very low
+      mean circularity, or an unusually high shape-rejection rate, both of
+      which already appear in `AnalysisResult.warnings`/`shape` but are
+      never surfaced as a scriptable exit-code condition the way OCR
+      confidence is). Consider a `--min-circularity` (or similar) CLI flag
+      with the same "report it, keep analysing the rest, fail at the end"
+      pattern already used for low OCR confidence and corrupt files.
+- [ ] `nanometrix/contact_splitters.py`'s `erosion_split` has direct unit
+      tests and one `validate.py` experiment, but unlike the default
+      watershed path it has never been profiled. Add it to
+      `profile_pipeline.py` (or a variant of it) as a second splitter to
+      compare against watershed's contact-splitting time, now that the
+      profiling harness and stage-attribution approach already exist.

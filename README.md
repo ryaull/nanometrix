@@ -303,6 +303,7 @@ nanometrix/
 cli.py              batch command line
 app.py              Streamlit web interface
 validate.py         the ground-truth experiments above
+profile_pipeline.py per-stage timing breakdown of analyze() on a large image
 samples/            synthetic micrographs + ground_truth.json
 .github/workflows/  CI: runs the pytest suite on push/PR (tests.yml)
 ```
@@ -848,6 +849,76 @@ previously-passing tests still pass, unchanged). `exp_boundary_detector_erosion(
 packing-density sweep `exp_boundary_detector()` uses for the
 `split_touching=False` comparison; the measured numbers are in
 "Boundary-detection step swap" under Validation.
+
+### Large-image profiling (and why tiling isn't the fix)
+
+`cli.py --workers` (see "Parallel batch processing" above) parallelises
+*across* images in a folder, but a single very high-resolution micrograph
+still runs end to end on one core, and the obvious next idea is to tile that
+one image across workers too. `profile_pipeline.py` exists to check that
+idea against real numbers before acting on it, because the intuitive target
+-- the watershed contact-splitting stage -- is exactly the one stage tiling
+cannot touch safely: a touching pair that straddles a tile boundary would be
+cut as two separate blobs by a naive per-tile watershed, silently
+reintroducing the touching-particle sizing bias this tool exists to avoid.
+
+It profiles `analyze()` with `cProfile` on a representative large, densely
+packed synthetic image, then attributes time to pipeline stage by reading
+`pstats`' call-graph data directly (the same information its interactive
+`print_callees()` shows) rather than merging same-named leaf calls from
+different call sites -- `segmentation.py`'s own shape/border rejection loop
+and `metrics.measure_particles()` both call `reg.solidity`, and the two are
+kept separate. Measured on a 4096x3072 px (12.6 MP) image with 1,100 placed
+particles (mean of 3 seeds, this machine):
+
+| Stage | seconds | % of total |
+|---|---:|---:|
+| Contact splitting (distance transform + watershed) | 2.566 | 33.2% |
+| Per-particle measurement (`measure_particles()`) | 2.897 | 37.5% |
+| Shape/border rejection filtering (`segment()`'s own regionprops pass) | 1.291 | 16.7% |
+| Scale-bar calibration (OCR) | 0.442 | 5.7% |
+| Preprocessing (CLAHE + denoise + threshold + morphology) | 0.313 | 4.1% |
+| Polarity detection | 0.115 | 1.5% |
+| Population statistics | 0.030 | 0.4% |
+| Other / pipeline + cProfile overhead | 0.066 | 0.9% |
+| **Total** | **7.719** | |
+
+For comparison, the same breakdown at a typical sample resolution (1024x768
+px, 70 particles, the `samples/` default) flips the picture: OCR is a
+**fixed** per-image cost (one small scale-bar crop, independent of the full
+image's resolution), so at this size it is 51.3% of a much smaller total
+(0.710 s), while watershed drops to 13.6% and measurement to 20.8%. Run
+`python profile_pipeline.py --width 1024 --height 768 --n-particles 70
+--repeats 3` to reproduce.
+
+What this means for tiling, concretely:
+
+- The two stages that actually dominate a large image (watershed splitting
+  and per-particle measurement, together ~71% of the total) are the two
+  *least* safe to tile naively. Watershed needs the whole connected
+  foreground region to place markers and grow them correctly; measurement
+  (`regionprops`) already operates per labelled particle, after
+  segmentation has produced final, correct labels -- tiling the *image*
+  gains it nothing, since its cost is driven by particle count, not by
+  being handed one large array instead of several small ones.
+- If parallelism is still wanted for a single huge image, the safe seam is
+  **not** the image at all: segment once (the only genuinely
+  position-dependent stage), then split the final particle labels across
+  worker processes for the already-independent per-particle steps (the
+  rejection-filter regionprops pass and `measure_particles()`, 54% of the
+  total between them) -- each worker measuring a disjoint subset of
+  particle labels on the same label image, with no risk of cutting a
+  particle in half. That is a real, bounded follow-up; it is not
+  implemented here, since this item's job was to find out whether tiling
+  the image was even the right idea before building it (it is not).
+- Profiling also surfaced a genuine, previously-unknown inefficiency:
+  `segment()`'s own rejection-filter loop and `measure_particles()` each
+  independently compute `reg.solidity` (and therefore the same expensive
+  convex-hull-based point-in-polygon test, `skimage.morphology
+  .convex_hull_image` / `grid_points_in_poly`) for every surviving
+  particle -- the single most expensive per-particle operation in the
+  whole pipeline, done twice. See the new backlog item for threading the
+  already-computed value through instead of recomputing it.
 
 ## Possible extensions
 
