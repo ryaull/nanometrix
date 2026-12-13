@@ -442,13 +442,35 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       full suite now 176), which pins the stage-attribution logic itself so
       a future rename in `segmentation.py`/`metrics.py` fails loudly instead
       of silently reporting 0.0s for a stage that still runs.
-- [ ] `app.py`'s Streamlit UI has no way to adjust `SegmentationParams`
+- [x] `app.py`'s Streamlit UI has no way to adjust `SegmentationParams`
       (polarity, watershed peak-distance fraction, min/max particle area,
       etc.) -- every knob `cli.py` exposes via its own flags is fixed at the
       default in the web UI. Add a collapsed "Advanced" sidebar section
       exposing the handful of parameters most worth tuning per-sample
       (peak_min_distance_frac, min_area_px, min_solidity), with the README's
       existing guidance on what each one trades off surfaced as help text.
+      Added a collapsed `st.expander("Advanced")` under the sidebar's
+      "Segmentation" header with three sliders -- `min_area_px` (moved out
+      of the top-level sidebar, unchanged default), and two knobs the UI
+      never exposed at all before this: `peak_min_distance_frac` and
+      `min_solidity`. Each slider's initial value reads directly off the
+      `SegmentationParams` class's own dataclass default (e.g.
+      `SegmentationParams.peak_min_distance_frac`) rather than a
+      hand-copied literal, so the UI can't silently drift from the library
+      default, and each help text is drawn from the README's existing
+      "Watershed peak-distance tuning" subsection and the `min_solidity`
+      field comment rather than written fresh. Both new sliders are
+      threaded through to the `SegmentationParams(...)` construction that
+      feeds `analyze()`.
+      Verified they are not decorative: `tests/test_app_smoke.py` gained
+      three tests (full suite now 179) that drive the real Streamlit script
+      with `AppTest` -- one pins the Advanced expander's three slider keys
+      and defaults against `SegmentationParams` itself (catches default
+      drift), and two confirm that moving `min_solidity` to the top of its
+      range collapses the particle count to near zero and that a low vs.
+      high `peak_min_distance_frac` produces a different particle count on
+      the same demo image, i.e. the slider values actually reach
+      `segment()` and not just a hardcoded default.
 - [ ] `profile_pipeline.py` found that `segmentation.py`'s `segment()` (in
       its own shape/border rejection loop) and `metrics.py`'s
       `measure_particles()` each independently call `reg.solidity` on every

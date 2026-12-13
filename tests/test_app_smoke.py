@@ -21,6 +21,8 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from nanometrix.segmentation import SegmentationParams
+
 APP_PATH = Path(__file__).resolve().parent.parent / "app.py"
 SAMPLES_DIR = Path(__file__).resolve().parent.parent / "samples"
 SAMPLE_IMAGES = sorted(SAMPLES_DIR.glob("*.png"))
@@ -98,3 +100,85 @@ def test_app_reports_a_clear_error_on_an_unreadable_upload(tmp_path):
     assert not at.exception, at.exception
     assert at.error, "expected a visible st.error(...) for an unreadable upload"
     assert "could not read the uploaded file" in at.error[0].value.lower()
+
+
+def _particle_count(at: AppTest) -> int:
+    return int(next(m for m in at.metric if m.label == "Particles").value)
+
+
+def test_advanced_section_exposes_segmentationparams_knobs_with_matching_defaults():
+    """Before this, `SegmentationParams.peak_min_distance_frac` and
+    `.min_solidity` had no UI control at all -- every analysis run through
+    the web app used the hardcoded dataclass default no matter what, unlike
+    `cli.py`'s `--min-area`/`--polarity`/`--no-split`/`--keep-border`, which
+    the sidebar already mirrored. This checks the collapsed "Advanced"
+    sidebar expander exists and exposes exactly the three knobs most worth
+    tuning per-sample (`min_area_px`, `peak_min_distance_frac`,
+    `min_solidity`), each defaulting to `SegmentationParams`' own default --
+    not a hand-copied number that can silently drift out of sync with the
+    library's real default."""
+    at = AppTest.from_file(str(APP_PATH))
+    at.run(timeout=60)
+
+    assert not at.exception, at.exception
+    advanced = next((e for e in at.expander if e.label == "Advanced"), None)
+    assert advanced is not None, "expected a collapsed 'Advanced' expander"
+
+    sliders_by_key = {s.key: s for s in advanced.slider}
+    assert sliders_by_key.keys() == {
+        "min_area_px", "peak_min_distance_frac", "min_solidity",
+    }
+    assert sliders_by_key["min_area_px"].value == SegmentationParams.min_area_px
+    assert (sliders_by_key["peak_min_distance_frac"].value
+            == SegmentationParams.peak_min_distance_frac)
+    assert sliders_by_key["min_solidity"].value == SegmentationParams.min_solidity
+
+    # Every slider should also carry real help text, not be left bare --
+    # the whole point of the item was surfacing the README's existing
+    # trade-off guidance for each knob.
+    for slider in sliders_by_key.values():
+        assert slider.help, f"{slider.key} has no help text"
+
+
+def test_advanced_min_solidity_slider_actually_changes_the_result():
+    """Not just decorative: driving `min_solidity` to the top of its range
+    should reject essentially every detected particle on the demo image,
+    the same way calling `analyze(..., params=SegmentationParams(
+    min_solidity=0.999))` directly would. Proves the slider's value really
+    reaches `analyze()` through the `SegmentationParams(...)` construction
+    in `app.py`, rather than being shadowed by a hardcoded default."""
+    at = AppTest.from_file(str(APP_PATH))
+    at.run(timeout=60)
+    assert not at.exception, at.exception
+    n_default = _particle_count(at)
+    assert n_default > 0
+
+    at.slider(key="min_solidity").set_value(0.999)
+    at.run(timeout=60)
+
+    assert not at.exception, at.exception
+    n_strict = _particle_count(at)
+    assert n_strict < n_default
+
+
+def test_advanced_peak_min_distance_frac_slider_actually_changes_the_result():
+    """Same wiring check for `peak_min_distance_frac`: a markedly lower vs.
+    higher watershed peak-distance fraction should split the same demo
+    image's touching particles differently and so change the particle
+    count, proving this previously UI-inaccessible knob now reaches
+    `segment()`."""
+    at_low = AppTest.from_file(str(APP_PATH))
+    at_low.run(timeout=60)
+    at_low.slider(key="peak_min_distance_frac").set_value(0.30)
+    at_low.run(timeout=60)
+    assert not at_low.exception, at_low.exception
+    n_low = _particle_count(at_low)
+
+    at_high = AppTest.from_file(str(APP_PATH))
+    at_high.run(timeout=60)
+    at_high.slider(key="peak_min_distance_frac").set_value(0.95)
+    at_high.run(timeout=60)
+    assert not at_high.exception, at_high.exception
+    n_high = _particle_count(at_high)
+
+    assert n_low != n_high

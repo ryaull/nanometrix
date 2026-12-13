@@ -63,12 +63,45 @@ with st.sidebar:
         help="A clipped particle only shows part of itself, so measuring it "
              "biases the size distribution downward.",
     )
-    min_area = st.slider("Minimum particle area (px)", 5, 500, 40, step=5)
     refine = st.checkbox(
         "Re-cut boundaries at half-maximum", value=False,
         help="Alternative boundary criterion. Measured against ground truth "
              "it performed worse than the default on these images.",
     )
+
+    with st.expander("Advanced"):
+        min_area = st.slider(
+            "Minimum particle area (px)", 5, 500,
+            SegmentationParams.min_area_px, step=5,
+            key="min_area_px",
+            help="Regions smaller than this are treated as noise, not a "
+                 "particle, and dropped before measurement.",
+        )
+        peak_min_distance_frac = st.slider(
+            "Watershed peak-distance fraction", 0.30, 0.95,
+            SegmentationParams.peak_min_distance_frac, step=0.05,
+            key="peak_min_distance_frac",
+            help="Only used when separating touching particles, above. How "
+                 "far apart two particle centres must be (as a fraction of "
+                 "the estimated particle radius) before watershed treats "
+                 "them as separate particles -- lower splits more "
+                 "aggressively, higher merges more. Too low risks cutting "
+                 "through a single particle's own interior at high packing "
+                 "density and undersizing it; the default of 0.70 was "
+                 "tuned against a packing-density sweep -- see 'Watershed "
+                 "peak-distance tuning' under Engineering notes in the "
+                 "README.",
+        )
+        min_solidity = st.slider(
+            "Minimum solidity", 0.0, 1.0,
+            SegmentationParams.min_solidity, step=0.01,
+            key="min_solidity",
+            help="A detected region's area divided by its convex hull's "
+                 "area must be at least this to be kept as a particle. "
+                 "Lower it to keep more irregular shapes or imperfectly "
+                 "split touching pairs; raise it to more aggressively "
+                 "reject unsplit clumps and debris.",
+        )
 
     st.header("Material")
     material = st.selectbox(
@@ -107,6 +140,8 @@ else:
 params = SegmentationParams(
     polarity=polarity, split_touching=split,
     exclude_border=exclude_border, min_area_px=int(min_area),
+    peak_min_distance_frac=peak_min_distance_frac,
+    min_solidity=min_solidity,
 )
 
 with st.spinner("Analysing..."):
