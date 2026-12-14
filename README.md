@@ -917,8 +917,73 @@ What this means for tiling, concretely:
   convex-hull-based point-in-polygon test, `skimage.morphology
   .convex_hull_image` / `grid_points_in_poly`) for every surviving
   particle -- the single most expensive per-particle operation in the
-  whole pipeline, done twice. See the new backlog item for threading the
-  already-computed value through instead of recomputing it.
+  whole pipeline, done twice. See "Solidity/Feret caching" below, where
+  this was fixed.
+
+### Solidity/Feret caching
+
+The duplicate convex-hull computation the profiling above found was real,
+but fixing it took one more step than it first looked like.
+`SegmentationResult` now carries `solidity_by_label`, a `label -> solidity`
+map built from the same `regionprops` pass `segment()`'s shape-rejection
+filter already runs (it needs `reg.solidity` to decide what to keep), and
+`measure_particles()` accepts it and reuses the cached value instead of
+calling `reg.solidity` on a freshly-built `RegionProperties` instance for
+the same particle a second time.
+
+That alone turned out not to save any measurable time. `measure_particles()`
+also computes `reg.feret_diameter_max` for every particle (the `feret_max_nm`
+column), and `feret_diameter_max` depends on exactly the same convex hull as
+`solidity` does (`image_convex`, via `skimage.morphology.convex_hull_image`)
+-- so even with solidity cached, `measure_particles()` still built the hull
+from scratch for Feret regardless, and accessing the (already free) cached
+solidity value afterwards saved nothing. A direct timing comparison on a
+1,100-particle synthetic image confirmed this: `measure_particles()` with
+only solidity cached ran in 2,334 ms, against 2,231 ms with no cache at all
+-- no real difference, within noise.
+
+So `SegmentationResult` also carries `feret_max_px_by_label`, computed in
+the same loop, right after solidity: by that point `reg.solidity` has
+already forced the hull to be built and cached on that `RegionProperties`
+instance, so reading `reg.feret_diameter_max` immediately afterwards is a
+small marginal cost (contour tracing + a pairwise-distance max over the
+hull boundary), not a second hull build. `measure_particles()` only skips
+the hull entirely once *both* cached values are supplied for a label; see
+its docstring. Both caches describe the pre-refinement shape, so
+`pipeline.analyze()` only passes them through when `refine_boundaries` is
+`False` (the default) -- `refine_half_max()` re-cuts every particle's
+boundary, which would make a reused value silently wrong for a shape that
+no longer exists.
+
+With both caches wired in, the same 1,100-particle comparison:
+`measure_particles()` dropped from 2,231 ms (no cache) to 467 ms (both
+cached) -- a 4.8x speedup on that stage alone. End to end,
+`profile_pipeline.py --repeats 5 --seed 10` (same image, same five seeds,
+before vs. after) measured:
+
+| | before | after |
+|---|---:|---:|
+| Mean `analyze()` wall time | 8.062 s | 7.199 s (**-10.7%**) |
+| Per-particle measurement (`measure_particles()`) | 2.906 s (36.0%) | 0.803 s (11.2%) |
+| Shape/border rejection filtering (`segment()`'s own pass) | 1.329 s (16.5%) | 2.226 s (30.9%) |
+
+(Adding the new `reg.feret_diameter_max` call to `segment()`'s rejection
+loop meant also adding it to `profile_pipeline.py`'s own stage-attribution
+label set -- the same kind of fix this item's "Large-image profiling"
+investigation made necessary elsewhere; leaving it out would have silently
+misattributed that cost to "Other" instead of "Shape/border rejection
+filtering", which is exactly where it belongs since it is now a direct
+callee of `segment()`.)
+
+Per-particle measurement fell by 72%; shape/border rejection filtering grew
+by roughly the same amount it fell, since the convex-hull work neither stage
+can avoid (Feret needs it, solidity needs it) now happens once, in
+`segment()`, instead of twice. The *total* across the two stages barely
+moved (4.235 s before vs. 3.029 s after) -- that net reduction, not either
+stage's number in isolation, is the actual duplicate work removed. The full
+suite's own numbers (`tests/test_solidity_reuse.py`) pin the main finding
+directly: caching solidity alone leaves the hull computation untouched;
+caching both removes it entirely, with no change to any reported value.
 
 ## Possible extensions
 

@@ -471,7 +471,7 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       high `peak_min_distance_frac` produces a different particle count on
       the same demo image, i.e. the slider values actually reach
       `segment()` and not just a hardcoded default.
-- [ ] `profile_pipeline.py` found that `segmentation.py`'s `segment()` (in
+- [x] `profile_pipeline.py` found that `segmentation.py`'s `segment()` (in
       its own shape/border rejection loop) and `metrics.py`'s
       `measure_particles()` each independently call `reg.solidity` on every
       surviving particle -- the same expensive convex-hull-based
@@ -481,6 +481,34 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       `SegmentationResult` carry a label -> solidity map for kept particles)
       instead of recomputing it, and confirm with a before/after timing run
       that the duplicate work is actually gone.
+      `SegmentationResult.solidity_by_label` now carries the value from
+      segment()'s own regionprops pass, reused by `measure_particles()`
+      instead of recomputed -- but a direct before/after timing check (not
+      assumed) showed that alone saves *nothing*: `measure_particles()`
+      always computes `reg.feret_diameter_max` too (for `feret_max_nm`),
+      which depends on the identical convex hull, so skimage still built it
+      from scratch for Feret regardless of a solidity-only cache (2,334 ms
+      with the cache vs. 2,231 ms without, no real difference). Added a
+      second map, `feret_max_px_by_label`, computed in the same segment()
+      loop right after solidity (reusing the hull it just built, not a
+      second one); `measure_particles()` only skips the hull entirely once
+      *both* are supplied. With both: `measure_particles()` 2,231 ms -> 467
+      ms on a 1,100-particle image (4.8x). End-to-end
+      (`profile_pipeline.py --repeats 5 --seed 10`, before vs. after): mean
+      `analyze()` wall time 8.062 s -> 7.199 s (-10.7%); the combined
+      per-particle-measurement + rejection-filtering cost (the convex hull
+      work neither stage can avoid) 4.235 s -> 3.029 s (-28.5%). Both maps
+      describe the pre-refinement shape, so `pipeline.analyze()` only
+      passes them through when `refine_boundaries=False` (the default);
+      `tests/test_solidity_reuse.py` (11 new tests, full suite now 190)
+      proves this with a real discrepancy, not just asserts it, and also
+      proves the hull is genuinely skipped (patching skimage's
+      `image_convex` and counting calls) only once both maps are present.
+      `profile_pipeline.py` itself needed a small fix to stay accurate:
+      `feret_diameter_max` is now a direct callee of `segment()`, so it was
+      added to that stage's attribution label set (it was silently landing
+      in "Other" otherwise). See the new "Solidity/Feret caching"
+      subsection under Engineering notes in the README.
 - [ ] `cli.py`'s `--confidence-threshold` and `analyze()`'s own fixed 0.45
       warning both key off scale-bar OCR confidence, but there is no
       equivalent check for segmentation quality itself (e.g. a very low

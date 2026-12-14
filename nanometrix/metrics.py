@@ -55,8 +55,34 @@ BULK_DENSITY_G_CM3 = {
 def measure_particles(
     labels: np.ndarray,
     nm_per_px: float | None = None,
+    solidity_by_label: dict[int, float] | None = None,
+    feret_max_px_by_label: dict[int, float] | None = None,
 ) -> pd.DataFrame:
     """Build a one-row-per-particle table of size and shape descriptors.
+
+    `solidity_by_label` and `feret_max_px_by_label` let a caller that has
+    already paid for a particle's convex hull reuse the two values derived
+    from it (solidity, and the Feret max diameter behind `feret_max_nm`)
+    instead of this function rebuilding the same hull a second time on an
+    identical shape via skimage's point-in-polygon rasterisation --
+    `segmentation.segment()`'s own shape-rejection filter already builds
+    that hull, to compute solidity, for every particle it keeps.
+
+    Passing both is important, not just a nicety: caching solidity alone
+    does not actually save anything, because this function always computes
+    `feret_diameter_max` too (for the `feret_max_nm` column) and that
+    *also* needs the identical hull, so skimage would still build it from
+    scratch here regardless of a solidity-only cache. Only when both are
+    supplied does this function skip the hull -- and the expensive
+    rasterisation inside it -- entirely. See
+    `SegmentationResult.solidity_by_label`/`feret_max_px_by_label` and the
+    README's "Solidity/Feret caching" subsection for how this was found.
+
+    Passing either is a bookkeeping optimisation only -- it never changes a
+    result -- and any label missing from a mapping (for instance because
+    `labels` was not produced by `segment()`, as in this function's own
+    tests and doctest below) just falls back to computing that value here
+    as before.
 
     Examples
     --------
@@ -91,6 +117,8 @@ def measure_particles(
     # `if calibrated`) so a type checker can narrow `nm_per_px` itself here --
     # it cannot follow the fact that `calibrated` already implies that.
     s = float(nm_per_px) if calibrated and nm_per_px is not None else 1.0
+    solidity_lookup = solidity_by_label or {}
+    feret_lookup = feret_max_px_by_label or {}
 
     for reg in regionprops(labels):
         area_px = float(reg.area)
@@ -107,10 +135,24 @@ def measure_particles(
         minor = float(reg.axis_minor_length)
         aspect = float(major / minor) if minor > 0 else np.nan
 
-        try:
-            feret_max_px = float(reg.feret_diameter_max)
-        except Exception:
-            feret_max_px = np.nan
+        reg_label = int(reg.label)
+
+        # Checked, and the fallback computed, *before* solidity below: both
+        # properties are backed by the same convex hull, so the hull is only
+        # ever actually skipped when neither access below is needed.
+        cached_feret = feret_lookup.get(reg_label)
+        if cached_feret is not None:
+            feret_max_px = cached_feret
+        else:
+            try:
+                feret_max_px = float(reg.feret_diameter_max)
+            except Exception:
+                feret_max_px = np.nan
+
+        cached_solidity = solidity_lookup.get(reg_label)
+        solidity = (
+            cached_solidity if cached_solidity is not None else float(reg.solidity)
+        )
 
         rows.append({
             "label": int(reg.label),
@@ -128,7 +170,7 @@ def measure_particles(
             # uncalibrated image intact.
             "circularity": min(circularity, 1.0) if np.isfinite(circularity) else np.nan,
             "aspect_ratio": aspect,
-            "solidity": float(reg.solidity),
+            "solidity": solidity,
             "eccentricity": float(reg.eccentricity),
             "orientation_deg": float(np.degrees(reg.orientation)),
         })

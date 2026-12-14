@@ -142,10 +142,19 @@ def analyze(
     seg = segment(image, params=params, overlay_mask=cal.overlay_mask)
     labels = seg.labels
 
-    if refine_boundaries and seg.n_kept > 0:
+    # refine_half_max() re-cuts each particle's boundary, so once it has run
+    # seg.solidity_by_label/feret_max_px_by_label describe a shape that no
+    # longer exists and must not be reused -- only skip the recompute when
+    # `labels` is still exactly what segment() produced.
+    refined = refine_boundaries and seg.n_kept > 0
+    if refined:
         labels = refine_half_max(image, labels, seg.polarity)
 
-    df = measure_particles(labels, cal.nm_per_px if cal.ok else None)
+    df = measure_particles(
+        labels, cal.nm_per_px if cal.ok else None,
+        solidity_by_label=None if refined else seg.solidity_by_label,
+        feret_max_px_by_label=None if refined else seg.feret_max_px_by_label,
+    )
 
     unit = "nm" if cal.ok else "px"
     size_col = "ecd_nm" if cal.ok else "ecd_px"

@@ -41,7 +41,7 @@ Pipeline, and the reason for each stage
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 import numpy as np
@@ -125,6 +125,34 @@ class SegmentationResult:
     n_border_removed: int
     n_shape_rejected: int
     estimated_radius_px: float
+    # label (in `labels`, post-remap) -> solidity, for every kept particle.
+    # The shape-rejection loop in segment() already pays for this value's
+    # expensive convex-hull-based computation (skimage's `area_convex`,
+    # built via `grid_points_in_poly` -- the "point-in-polygon test" BACKLOG.md
+    # describes) to decide what to keep; this lets a caller such as
+    # metrics.measure_particles() reuse it instead of recomputing the
+    # identical number a second time on the same geometry.
+    #
+    # feret_max_px_by_label rides along for the same reason, even though the
+    # backlog item that motivated this only named solidity: profiling
+    # measure_particles() (see profile_pipeline.py and the README's "Solidity
+    # /Feret caching" subsection) found its *own* call to `reg.solidity` was
+    # already nearly free, because `reg.feret_diameter_max` -- needed for the
+    # `feret_max_nm` column, and always computed first in the same loop
+    # iteration -- builds exactly the same convex hull (skimage caches it per
+    # `RegionProperties` instance) that `solidity` would otherwise have to
+    # build itself. So caching solidity alone does not remove the duplicate
+    # hull construction; measure_particles() still has to build its own copy
+    # of it for feret regardless. Caching both lets measure_particles() skip
+    # the hull -- and the expensive point-in-polygon rasterisation inside it
+    # -- entirely, instead of once per label.
+    #
+    # Both are empty whenever this reuse would not be valid -- e.g. a caller
+    # that re-cuts the particle boundaries
+    # (pipeline.analyze(refine_boundaries=True)) before measuring must not
+    # use either map, since they describe a shape that no longer exists.
+    solidity_by_label: dict[int, float] = field(default_factory=dict)
+    feret_max_px_by_label: dict[int, float] = field(default_factory=dict)
 
 
 # --------------------------------------------------------------------------
@@ -314,6 +342,10 @@ def segment(
     keep = np.zeros(labels.max() + 1, dtype=bool)
     n_border = 0
     n_shape = 0
+    # Keyed by the pre-remap label used in this loop; remapped to the final
+    # 1..n numbering below, once we know which regions survive.
+    solidity_by_raw_label: dict[int, float] = {}
+    feret_max_px_by_raw_label: dict[int, float] = {}
 
     for reg in regionprops(labels):
         if reg.area < p.min_area_px or reg.area > max_area:
@@ -324,15 +356,40 @@ def segment(
             if minr <= 0 or minc <= 0 or maxr >= h or maxc >= w:
                 n_border += 1
                 continue
-        if reg.solidity < p.min_solidity:
+        solidity = float(reg.solidity)
+        if solidity < p.min_solidity:
             n_shape += 1
             continue
         keep[reg.label] = True
+        solidity_by_raw_label[reg.label] = solidity
+        # `reg.solidity`, just above, already forced skimage to build this
+        # region's convex hull (`area_convex`/`image_convex`, cached on this
+        # `RegionProperties` instance). `feret_diameter_max` needs that same
+        # cached hull -- not a second one -- so computing it here is a small
+        # marginal addition (contour tracing + a pairwise-distance max over
+        # the hull's boundary points), not another hull build. Caching it
+        # too means measure_particles() never has to build this hull at all;
+        # see `SegmentationResult.feret_max_px_by_label` above. Mirrors
+        # measure_particles()'s own try/except: a pathological region shape
+        # can make skimage's Feret computation raise, same as there.
+        try:
+            feret_max_px_by_raw_label[reg.label] = float(reg.feret_diameter_max)
+        except Exception:
+            feret_max_px_by_raw_label[reg.label] = float("nan")
 
     # Renumber so labels run 1..n with no gaps.
     remap = np.zeros(labels.max() + 1, dtype=np.int32)
     remap[np.flatnonzero(keep)] = np.arange(1, int(keep.sum()) + 1)
     clean = remap[labels]
+
+    solidity_by_label = {
+        int(remap[raw_label]): solidity
+        for raw_label, solidity in solidity_by_raw_label.items()
+    }
+    feret_max_px_by_label = {
+        int(remap[raw_label]): feret_max_px
+        for raw_label, feret_max_px in feret_max_px_by_raw_label.items()
+    }
 
     return SegmentationResult(
         labels=clean,
@@ -343,6 +400,8 @@ def segment(
         n_border_removed=n_border,
         n_shape_rejected=n_shape,
         estimated_radius_px=float(radius_px),
+        solidity_by_label=solidity_by_label,
+        feret_max_px_by_label=feret_max_px_by_label,
     )
 
 

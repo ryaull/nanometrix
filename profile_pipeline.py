@@ -25,8 +25,20 @@ function's `callers` attribution (the same data `pstats`' interactive
 `print_callees()` shows) -- to attribute time to the function that actually
 spent it, even where two different stages call the same leaf function
 (`segmentation.segment()`'s own shape/border rejection loop and
-`metrics.measure_particles()` both call `reg.solidity`, for instance; this
-distinguishes the two call sites instead of merging them).
+`metrics.measure_particles()` both used to independently call `reg.solidity`,
+for instance; this distinguishes the two call sites instead of merging them).
+
+This script's own numbers are what found that duplicate `reg.solidity` call
+in the first place (see the README's "Solidity/Feret caching" subsection and
+"Large-image profiling" below) -- and, since fixing it, `segment()`'s own
+rejection-filter loop now *also* calls `reg.feret_diameter_max` directly (to
+build `SegmentationResult.feret_max_px_by_label`, so
+`metrics.measure_particles()` can skip rebuilding the same particle's convex
+hull a second time). That call is attributed to "Shape/border rejection
+filtering" below alongside `reg.solidity`, same as it would be for any other
+direct callee of `segment()` -- leaving it out would silently misattribute
+its cost to "Other", exactly the kind of attribution drift this script's own
+`tests/test_profile_pipeline.py` exists to catch.
 
 This is an investigative tool, not library code: it reaches into
 `nanometrix.segmentation`'s private helpers (`_preprocess`,
@@ -145,7 +157,15 @@ def profile_once(image, nm_per_px: float | None) -> tuple[float, list[Stage]]:
             "Shape/border rejection filtering (segment()'s own regionprops pass)",
             seg_time(
                 "skimage/measure/_regionprops",
-                {"solidity", "bbox", "regionprops", "wrapper", "area_convex", "image_convex"},
+                {
+                    "solidity", "bbox", "regionprops", "wrapper",
+                    "area_convex", "image_convex",
+                    # segment() now also computes Feret here (cached onto
+                    # SegmentationResult.feret_max_px_by_label), a direct
+                    # callee of segment() exactly like "solidity" above --
+                    # see the module docstring's "Method" section.
+                    "feret_diameter_max",
+                },
             ),
         ),
         Stage(
