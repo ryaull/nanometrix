@@ -10,6 +10,7 @@ Examples
     python cli.py samples/ --outdir outputs --summary batch_summary.csv
     python cli.py micrograph.tif --nm-per-px 0.37     # skip OCR
     python cli.py samples/ --confidence-threshold 0.6 # fail below 0.6 OCR confidence
+    python cli.py samples/ --min-circularity 0.85     # fail below 0.85 mean circularity
     python cli.py samples/ --workers 4                # analyse a folder in parallel
     python cli.py --demo                              # generate and analyse
     python cli.py --check                             # is scale-bar OCR usable here?
@@ -149,6 +150,11 @@ def _process_sequential(
             if warning:
                 print(warning, file=sys.stderr)
                 had_error = True
+            quality_warning = low_circularity_warning(p.name, result,
+                                                       args.min_circularity)
+            if quality_warning:
+                print(quality_warning, file=sys.stderr)
+                had_error = True
         except ValueError as exc:
             print(f"skipping {p.name}: {exc}", file=sys.stderr)
             had_error = True
@@ -188,6 +194,11 @@ def _process_parallel(
                 if warning:
                     print(warning, file=sys.stderr)
                     had_error = True
+                quality_warning = low_circularity_warning(p.name, result,
+                                                           args.min_circularity)
+                if quality_warning:
+                    print(quality_warning, file=sys.stderr)
+                    had_error = True
             except ValueError as exc:
                 print(f"skipping {p.name}: {exc}", file=sys.stderr)
                 had_error = True
@@ -225,6 +236,43 @@ def low_confidence_warning(name: str, result: AnalysisResult,
             f"(read '{cal.label_text}')")
 
 
+def low_circularity_warning(name: str, result: AnalysisResult,
+                            min_circularity: float | None) -> str | None:
+    """Return a stderr-ready message if `name`'s mean particle circularity is
+    below the user-supplied --min-circularity, else None.
+
+    Mirrors `low_confidence_warning()`'s "report it, keep analysing the
+    rest, fail at the end" pattern, but for segmentation/shape quality
+    rather than scale-bar OCR: `analyze()` already carries a *fixed*
+    low-circularity warning at 0.80 (see `pipeline.py`), surfaced only as a
+    line inside `result.report()`/`result.warnings` -- not scriptable, and
+    not adjustable by the caller. A low mean circularity is the main
+    symptom of touching particles that were not fully separated (an unsplit
+    clump measures as one large, non-circular blob), so this gives a CI run
+    or a batch job the same kind of user-chosen, exit-code-backed bar for
+    "did segmentation actually work on this image" that
+    `--confidence-threshold` already gives for calibration.
+
+    Only an image with at least one measured particle has a mean
+    circularity to compare -- an image where every region was rejected
+    already gets its own unconditional "No particles survived..." warning
+    from `analyze()`, so there is nothing for --min-circularity to add
+    there.
+    """
+    if min_circularity is None:
+        return None
+    circularity = result.shape.get("circularity")
+    if circularity is None:
+        return None
+    if circularity >= min_circularity:
+        return None
+    seg = result.segmentation
+    return (f"{name}: mean particle circularity {circularity:.2f} is below "
+            f"--min-circularity {min_circularity:.2f} "
+            f"({seg.n_shape_rejected} rejected on size/shape, "
+            f"{result.n_particles} kept)")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         description="Automated nanoparticle size and shape analysis "
@@ -256,6 +304,14 @@ def main(argv=None) -> int:
                          "image's scale-bar OCR confidence falls below this "
                          "value; unset by default (the pipeline's own fixed "
                          "low-confidence warning at 0.45 applies either way)")
+    ap.add_argument("--min-circularity", type=float, default=None,
+                    metavar="0-1",
+                    help="warn, and make the run exit non-zero, when an "
+                         "image's mean particle circularity falls below "
+                         "this value -- usually a sign that touching "
+                         "particles were not fully separated; unset by "
+                         "default (the pipeline's own fixed warning at "
+                         "0.80 applies either way)")
     ap.add_argument("--material", default=None,
                     choices=sorted(BULK_DENSITY_G_CM3),
                     help="material, used for the specific-surface-area estimate")
@@ -294,6 +350,8 @@ def main(argv=None) -> int:
 
     if args.confidence_threshold is not None and not (0.0 <= args.confidence_threshold <= 1.0):
         ap.error("--confidence-threshold must be between 0.0 and 1.0")
+    if args.min_circularity is not None and not (0.0 <= args.min_circularity <= 1.0):
+        ap.error("--min-circularity must be between 0.0 and 1.0")
     if args.workers < 1:
         ap.error("--workers must be at least 1")
 
@@ -318,6 +376,11 @@ def main(argv=None) -> int:
                                          args.confidence_threshold)
         if warning:
             print(warning, file=sys.stderr)
+            had_error = True
+        quality_warning = low_circularity_warning(demo.name, demo_result,
+                                                   args.min_circularity)
+        if quality_warning:
+            print(quality_warning, file=sys.stderr)
             had_error = True
     else:
         if not args.path:

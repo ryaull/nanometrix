@@ -579,6 +579,40 @@ votes (deterministically, every run) at confidence 0.56, so
 `--confidence-threshold 0.4` does not, and the cleanly-read samples never
 trip a reasonable threshold. See `tests/test_cli_confidence_threshold.py`.
 
+### Segmentation quality threshold
+
+`--confidence-threshold` makes OCR confidence scriptable, but the other
+half of `analyze()`'s fixed-bar warnings -- mean particle circularity below
+0.80, the main symptom of touching particles that the watershed split did
+not fully separate -- was still only a line of text inside `result.report()`
+/`result.warnings`, with no exit code a CI run or batch job could key off,
+and no way to ask for a stricter (or looser) bar than the hardcoded 0.80.
+`--min-circularity 0-1` closes that gap the same way `--confidence-threshold`
+did: for each image with at least one measured particle, if its mean
+circularity falls below the given value, the CLI prints a message naming
+the image, its circularity, the threshold, and the segmentation's own
+rejection counts (`N rejected on size/shape, M kept`) to stderr, and the
+whole run's exit code becomes 1 -- the same "report it, keep analysing the
+rest of the batch, fail at the end" pattern used for a corrupt image and for
+`--confidence-threshold`. The two CLI thresholds are independent of each
+other and of `analyze()`'s own fixed 0.80 warning, which still fires
+regardless of what `--min-circularity` is set to or whether it is passed at
+all. An image with zero surviving particles already gets its own
+unconditional "No particles survived..." warning from `analyze()`, so
+`--min-circularity` has nothing to add there and does not also fire.
+
+```bash
+python cli.py samples/ --min-circularity 0.90   # fail the run below 0.90
+```
+
+Verified against a real sample rather than a mocked-up circularity value:
+`samples/sem_dense_40nm.png` is dense enough that its watershed split
+leaves 3 particles merged or irregular, so it segments at mean circularity
+~0.889 deterministically, which `--min-circularity 0.90` reports and fails
+on while `--min-circularity 0.80` does not; the other four bundled samples
+all segment above 0.92 and never trip a reasonable threshold. See
+`tests/test_cli_min_circularity.py`.
+
 ### Parallel batch processing
 
 Each image's analysis (OCR, segmentation, measurement, figure saving) was

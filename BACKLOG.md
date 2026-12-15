@@ -509,7 +509,7 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       added to that stage's attribution label set (it was silently landing
       in "Other" otherwise). See the new "Solidity/Feret caching"
       subsection under Engineering notes in the README.
-- [ ] `cli.py`'s `--confidence-threshold` and `analyze()`'s own fixed 0.45
+- [x] `cli.py`'s `--confidence-threshold` and `analyze()`'s own fixed 0.45
       warning both key off scale-bar OCR confidence, but there is no
       equivalent check for segmentation quality itself (e.g. a very low
       mean circularity, or an unusually high shape-rejection rate, both of
@@ -518,6 +518,31 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       confidence is). Consider a `--min-circularity` (or similar) CLI flag
       with the same "report it, keep analysing the rest, fail at the end"
       pattern already used for low OCR confidence and corrupt files.
+      Added `--min-circularity 0-1`, mirroring `--confidence-threshold`
+      exactly: for each image with at least one measured particle, if its
+      mean circularity falls below the given bar, the CLI prints a message
+      naming the image, its circularity, the threshold and the
+      segmentation's own rejection counts to stderr, and the whole run
+      exits 1 -- same "report it, keep going, fail at the end" pattern,
+      independent of `analyze()`'s own fixed 0.80 warning and of
+      `--confidence-threshold`. Picked mean circularity over the
+      shape-rejection-rate alternative the item also floated: circularity is
+      already the one `analyze()` itself warns on (0.80), it is a
+      per-image continuous signal rather than a count that is only
+      meaningful relative to an unknown true particle count, and it is what
+      actually drops when touching particles are not fully separated (the
+      failure mode this item is about) -- an unsplit clump usually still
+      *passes* the shape/size filters (it is simply one large, non-circular
+      blob) and so would not move the rejection rate at all. Verified
+      end-to-end against the real bundled samples rather than a mocked
+      value: `samples/sem_dense_40nm.png`'s watershed split genuinely
+      leaves 3 particles merged/irregular, so it segments at mean
+      circularity ~0.889 deterministically (fails `--min-circularity 0.90`,
+      passes `0.80`), while the other four bundled samples all segment
+      above 0.92. See the new "Segmentation quality threshold" subsection
+      under Engineering notes in the README, and
+      `tests/test_cli_min_circularity.py` (13 new tests, full suite now
+      203).
 - [ ] `nanometrix/contact_splitters.py`'s `erosion_split` has direct unit
       tests and one `validate.py` experiment, but unlike the default
       watershed path it has never been profiled. Add it to
