@@ -203,9 +203,13 @@ falls off faster once particles are packed tightly enough that the erosion
 step can no longer tell two touching cores apart (recall 63.4% vs
 watershed's 88.8% at 71% coverage). That crossover is the real content of
 "a simpler boundary detector": cheap and genuinely competitive away from
-heavy packing, worse than watershed exactly where splitting is hardest. See
-"External boundary-detection seam" under Engineering notes, and
-`exp_boundary_detector_erosion()` in `validate.py`.
+heavy packing, worse than watershed exactly where splitting is hardest. It
+is also literally cheaper to run: profiled on a large image, erosion's own
+contact-splitting time comes in at 0.55x watershed's (see "Profiling the
+alternative splitter (erosion vs. watershed)" under Engineering notes) --
+real headroom away from the dense end of this table, not a trade worth
+making within it. See "External boundary-detection seam" under Engineering
+notes, and `exp_boundary_detector_erosion()` in `validate.py`.
 
 **Spatial resolution** — how few pixels a particle can span:
 
@@ -1018,6 +1022,62 @@ stage's number in isolation, is the actual duplicate work removed. The full
 suite's own numbers (`tests/test_solidity_reuse.py`) pin the main finding
 directly: caching solidity alone leaves the hull computation untouched;
 caching both removes it entirely, with no change to any reported value.
+
+### Profiling the alternative splitter (erosion vs. watershed)
+
+"External boundary-detection seam" above and "Boundary-detection step swap"
+under Validation cover `nanometrix.contact_splitters.erosion_split`'s
+*accuracy* against the default watershed splitter, with direct unit tests
+and a `validate.py` experiment behind both. Its *speed* was never measured,
+even though "Large-image profiling" above exists precisely to measure
+pipeline-stage cost rather than assume it. `profile_pipeline.py` now takes a
+`--splitter {watershed,erosion}` flag, and a `--compare-splitters` flag that
+runs both on the same seeded image(s) -- identical `SegmentationParams` apart
+from `split_fn`, so the splitter is the only variable -- and prints their
+"Contact splitting" stage times side by side.
+
+The "Contact splitting" stage itself no longer hard-codes `_split_watershed`
+as the only function it looks for: `profile_once()` reads the active split
+function's own `__name__` off the `SegmentationParams` it was given (falling
+back to `segmentation.py`'s built-in default when `split_fn` is `None`, the
+same resolution `segment()` itself does) and matches the call graph against
+*that*, so the same attribution logic now generalizes to any `SplitFn`
+wired in through that seam, not just the two profiled here.
+
+`python profile_pipeline.py --repeats 3 --seed 10 --compare-splitters` on
+the same representative 4096x3072 px (12.6 MP), 1,100-particle image
+"Large-image profiling" above used (mean of 3 seeds):
+
+| Splitter | Contact splitting (s) | `analyze()` total (s) | % of total |
+|---|---:|---:|---:|
+| watershed (default) | 4.077 | 9.281 | 43.9% |
+| erosion | 2.232 | 7.387 | 30.2% |
+
+`erosion_split` is genuinely cheaper, not just simpler: 2.232 s vs.
+watershed's 4.077 s, 0.55x the time (45% less) spent splitting contacts on
+this image, and total `analyze()` wall time drops with it (7.387 s vs.
+9.281 s) since every other stage costs the same either way. That is
+consistent with the algorithm itself -- one erode, one connected-components
+labelling pass, and one `distance_transform_edt` nearest-seed assignment,
+against watershed's smoothed distance transform, `peak_local_max`, and a
+full marker-controlled flood -- but it was measured here, not assumed, the
+same way "Large-image profiling" measured the tiling question above instead
+of guessing.
+
+This does not flip the default: "Boundary-detection step swap" already found
+`erosion_split`'s *recall* falls behind watershed's at high packing density
+(64.0% vs. 86.5% at 71% coverage), and a faster wrong answer is not a trade
+worth making for the dense end of that range. Where it is a live option is
+the opposite end -- a sparser, less-touching sample, where the two already
+track closely on accuracy (the `exp_boundary_detector_erosion()` table
+above) and the speed difference is real headroom, e.g. a
+`--workers`-parallelised batch of many such images where every image's
+per-core cost adds up. `tests/test_profile_pipeline.py` pins
+the new attribution logic directly (the "Contact splitting" stage reports
+`erosion_split`'s own name and never silently falls back to watershed's) and
+runs `main()` end to end for both `--splitter erosion` and
+`--compare-splitters`, in addition to the existing `--splitter watershed`
+(default) coverage.
 
 ## Possible extensions
 

@@ -543,9 +543,76 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       under Engineering notes in the README, and
       `tests/test_cli_min_circularity.py` (13 new tests, full suite now
       203).
-- [ ] `nanometrix/contact_splitters.py`'s `erosion_split` has direct unit
+- [x] `nanometrix/contact_splitters.py`'s `erosion_split` has direct unit
       tests and one `validate.py` experiment, but unlike the default
       watershed path it has never been profiled. Add it to
       `profile_pipeline.py` (or a variant of it) as a second splitter to
       compare against watershed's contact-splitting time, now that the
       profiling harness and stage-attribution approach already exist.
+      `profile_once()` no longer hard-codes `_split_watershed`: it now takes
+      a `params: SegmentationParams | None` argument (threaded straight
+      through to `analyze(params=...)`) and reads the active split
+      function's own `__name__` to decide what the "Contact splitting"
+      stage should match in the cProfile call graph, so the existing
+      attribution logic generalizes to `erosion_split` -- or any future
+      `SplitFn` -- without being rewritten per splitter. Added a
+      `SPLITTER_PARAMS` registry ("watershed" -> `None`, i.e. `segment()`'s
+      own default; "erosion" -> `SegmentationParams(split_fn=erosion_split)`,
+      identical in every other field so the splitter is the only variable),
+      a `--splitter {watershed,erosion}` CLI flag to profile either one
+      alone, and `--compare-splitters` to run both on the same seeded
+      image(s) and print a side-by-side "Contact splitting" time table plus
+      a ratio summary. Measured for real
+      (`profile_pipeline.py --repeats 3 --seed 10 --compare-splitters`, the
+      same 4096x3072 px / 1,100-particle image "Large-image profiling"
+      already used): `erosion_split`'s own contact-splitting time is 2.232 s
+      vs. watershed's 4.077 s (0.55x, 45% less), and total `analyze()` wall
+      time drops with it (7.387 s vs. 9.281 s) since every other stage costs
+      the same either way -- consistent with `erosion_split`'s simpler
+      algorithm (one erode, one connected-components pass, one nearest-seed
+      distance transform, vs. watershed's smoothed distance transform +
+      peak-finding + a full marker-controlled flood), but measured here
+      rather than assumed. Doesn't change the recommended default:
+      "Boundary-detection step swap" already found erosion's recall falls
+      behind watershed's at high packing density, so the speed win is real
+      headroom specifically at the sparser end where the two already track
+      closely on accuracy, not a reason to prefer erosion everywhere. See
+      the new "Profiling the alternative splitter (erosion vs. watershed)"
+      subsection under Engineering notes in the README (and a
+      cross-reference from the existing "Boundary-detection step swap"
+      table under Validation), and `tests/test_profile_pipeline.py` (7 new
+      tests, full suite now 210), which pins the new attribution logic
+      directly (`erosion_split` is named, not silently misattributed to
+      watershed) and runs `main()` end to end for `--splitter erosion` and
+      `--compare-splitters`.
+
+When this list empties, add 2-3 new concrete, genuinely useful items here
+(not busywork) before implementing the next one.
+
+- [ ] `nanometrix.contact_splitters.erosion_split` can currently only be
+      selected by writing Python (`SegmentationParams(split_fn=erosion_split)`)
+      or via `profile_pipeline.py --splitter erosion` -- `cli.py` has no flag
+      for it at all, even though the README now documents it (see "Profiling
+      the alternative splitter" under Engineering notes) as a real, usable
+      option: ~45% cheaper, and competitive on accuracy away from heavy
+      packing density. Add a `--splitter {watershed,erosion}` flag to
+      `cli.py` that threads through to `SegmentationParams.split_fn`, so a
+      batch run over a sparse sample can actually opt into the faster path
+      without editing code.
+- [ ] `app.py`'s "Advanced" sidebar (added for `peak_min_distance_frac`,
+      `min_solidity`, `min_area_px`) has no way to pick
+      `nanometrix.contact_splitters.erosion_split` over the default
+      watershed splitter, or to tune its one knob
+      (`SegmentationParams.erosion_radius_frac`) -- Streamlit UI users have
+      no access to the alternative splitter at all, CLI or library code
+      only. Add a splitter choice (and, when erosion is selected, its
+      radius-fraction slider) to the same Advanced expander.
+- [ ] `profile_pipeline.py --compare-splitters`'s erosion-vs-watershed timing
+      comparison only measures one dense, default image (1,100 particles,
+      ~68% coverage). "Boundary-detection step swap" under Validation shows
+      erosion's accuracy is competitive at lower packing density, which is
+      exactly where the README now recommends it as a live option -- confirm
+      the ~45% speed advantage actually holds (rather than being an artefact
+      of how much splitting work the dense default image forces) by
+      sweeping `--n-particles` across a few densities and reporting how the
+      gap moves.

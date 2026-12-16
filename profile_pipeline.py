@@ -40,6 +40,22 @@ direct callee of `segment()` -- leaving it out would silently misattribute
 its cost to "Other", exactly the kind of attribution drift this script's own
 `tests/test_profile_pipeline.py` exists to catch.
 
+Comparing contact-splitters
+----------------------------
+`segmentation.py`'s `segment()` calls whichever contact-splitting function
+`SegmentationParams.split_fn` names (`None`, the default, means its own
+built-in `_split_watershed`; see "External boundary-detection seam" in the
+README) as a *direct* callee, so the "Contact splitting" stage below does not
+hard-code `_split_watershed` -- it reads the active split function's own
+`__name__` off the `SegmentationParams` passed into `profile_once()` and
+matches on that instead. That is what lets `--splitter erosion` profile
+`nanometrix.contact_splitters.erosion_split` (an independent
+connected-components-plus-erosion splitter that lives outside this module
+entirely and was, until now, never timed) through the exact same attribution
+logic, and what lets `--compare-splitters` run both on identical seeded
+images -- same `SegmentationParams` apart from `split_fn` -- and print their
+contact-splitting times side by side.
+
 This is an investigative tool, not library code: it reaches into
 `nanometrix.segmentation`'s private helpers (`_preprocess`,
 `_estimate_radius_px`, `_split_watershed`) purely as *labels* to classify
@@ -53,6 +69,14 @@ Usage
     python profile_pipeline.py
     python profile_pipeline.py --width 6000 --height 4000 --n-particles 1800
     python profile_pipeline.py --repeats 3 --seed 2
+
+    # Profile the alternative contact-splitter instead of the watershed
+    # default (nanometrix/contact_splitters.py's erosion_split):
+    python profile_pipeline.py --splitter erosion
+
+    # Run both splitters on the same seeded image(s) and print a
+    # side-by-side contact-splitting-time comparison:
+    python profile_pipeline.py --compare-splitters
 """
 
 from __future__ import annotations
@@ -67,11 +91,37 @@ import nanometrix.calibration as calibration_module
 import nanometrix.metrics as metrics_module
 import nanometrix.pipeline as pipeline_module
 import nanometrix.segmentation as segmentation_module
+from nanometrix.contact_splitters import erosion_split
 from nanometrix.pipeline import analyze
+from nanometrix.segmentation import SegmentationParams
 from nanometrix.synth import SynthConfig, generate
 
 StatsKey = tuple[str, int, str]
 CalleeTotals = dict[StatsKey, tuple[int, int, float, float]]
+
+# --splitter's choices, in the order they are printed by --compare-splitters
+# (watershed first, as the existing default/baseline). Each value is what to
+# pass as analyze()'s `params=` to select that splitter; `None` leaves
+# SegmentationParams at its own default (split_fn=None -> segmentation.py's
+# built-in `_split_watershed`), matching every previous call in this script
+# before --splitter existed. "erosion" is the one new entry: same
+# SegmentationParams in every other respect, only `split_fn` differs, so the
+# splitter is the only variable between the two -- the same isolation
+# validate.py's exp_boundary_detector_erosion() already uses for accuracy.
+SPLITTER_PARAMS: dict[str, SegmentationParams | None] = {
+    "watershed": None,
+    "erosion": SegmentationParams(split_fn=erosion_split),
+}
+
+# Raw __name__ of the split function (what actually shows up as a direct
+# callee of segment() in the cProfile call graph) -> a short, readable label
+# for stage names and the --compare-splitters table. "watershed" here
+# reproduces this script's original, pre-`--splitter` stage label exactly,
+# so the default (--splitter watershed / no flag at all) is unchanged.
+_SPLIT_FN_DISPLAY_NAMES = {
+    "_split_watershed": "watershed",
+    "erosion_split": "erosion",
+}
 
 
 def _key_for(stats: pstats.Stats, module, funcname: str) -> StatsKey | None:
@@ -118,12 +168,23 @@ class Stage:
     seconds: float
 
 
-def profile_once(image, nm_per_px: float | None) -> tuple[float, list[Stage]]:
-    """Run analyze() once under cProfile and return (wall_seconds, stages)."""
+def profile_once(
+    image, nm_per_px: float | None, params: SegmentationParams | None = None
+) -> tuple[float, list[Stage]]:
+    """Run analyze() once under cProfile and return (wall_seconds, stages).
+
+    `params` is passed straight through to `analyze(params=...)`, so it also
+    selects which contact-splitting function `segment()` calls
+    (`SegmentationParams.split_fn`; see `SPLITTER_PARAMS` above). The
+    "Contact splitting" stage below attributes time by that function's own
+    `__name__` rather than hard-coding `_split_watershed`, so this works
+    unchanged for `erosion_split` -- or any future `SplitFn` -- not just the
+    watershed default.
+    """
     profiler = cProfile.Profile()
     t0 = time.perf_counter()
     profiler.enable()
-    analyze(image, nm_per_px=nm_per_px)
+    analyze(image, nm_per_px=nm_per_px, params=params)
     profiler.disable()
     wall = time.perf_counter() - t0
 
@@ -141,6 +202,14 @@ def profile_once(image, nm_per_px: float | None) -> tuple[float, list[Stage]]:
     def seg_time(filename_substr: str, funcnames: set[str]) -> float:
         return _sum_matching(seg, filename_substr, funcnames)[1]
 
+    # The split function segment() actually called for this run: whatever
+    # params.split_fn names, or segmentation.py's own built-in default when
+    # it is left at None (the same resolution segment() itself does).
+    split_fn = (params.split_fn if params is not None else None)
+    split_fn = split_fn or segmentation_module._split_watershed
+    split_funcname = split_fn.__name__
+    split_display = _SPLIT_FN_DISPLAY_NAMES.get(split_funcname, split_funcname)
+
     stages = [
         Stage("Scale-bar calibration (OCR)", top_time("calibrate")),
         Stage(
@@ -150,8 +219,8 @@ def profile_once(image, nm_per_px: float | None) -> tuple[float, list[Stage]]:
         ),
         Stage("Polarity detection", seg_time("nanometrix", {"detect_polarity"})),
         Stage(
-            "Contact splitting (distance transform + watershed)",
-            seg_time("nanometrix", {"_estimate_radius_px", "_split_watershed"}),
+            f"Contact splitting (distance transform + {split_display})",
+            seg_time("nanometrix", {"_estimate_radius_px", split_funcname}),
         ),
         Stage(
             "Shape/border rejection filtering (segment()'s own regionprops pass)",
@@ -186,10 +255,31 @@ def profile_once(image, nm_per_px: float | None) -> tuple[float, list[Stage]]:
     return wall, stages
 
 
-def _print_report(width, height, n_particles, seeds, walls, stage_rows):
+def _mean_stage_seconds(stage_rows: list[list[Stage]], label_substr: str) -> float:
+    """Mean seconds, across repeats, of the one stage per run whose label
+    contains `label_substr`. Used by `_print_comparison()` to pull out
+    "Contact splitting" regardless of which splitter's display name is
+    baked into that run's stage label (`profile_once()` makes it unique
+    within one run's stage list; see its docstring).
+    """
+    n_runs = len(stage_rows)
+    total = 0.0
+    for stages in stage_rows:
+        matches = [s.seconds for s in stages if label_substr in s.label]
+        assert len(matches) == 1, (
+            f"expected exactly one stage label containing {label_substr!r}, "
+            f"found {len(matches)}: {[s.label for s in stages]}"
+        )
+        total += matches[0]
+    return total / n_runs
+
+
+def _print_report(width, height, n_particles, seeds, walls, stage_rows, splitter=None):
     n_runs = len(walls)
     mean_wall = sum(walls) / n_runs
 
+    if splitter is not None:
+        print(f"Splitter          : {splitter}")
     print(f"Image size        : {width} x {height} px ({width * height / 1e6:.1f} MP)")
     print(f"Particles placed  : {n_particles}")
     print(f"Repeats (seeds)   : {seeds}")
@@ -204,6 +294,69 @@ def _print_report(width, height, n_particles, seeds, walls, stage_rows):
         mean_secs = sum(run[i].seconds for run in stage_rows) / n_runs
         pct = 100.0 * mean_secs / mean_wall if mean_wall > 0 else 0.0
         print(f"{label:<70} {mean_secs:>9.3f} {pct:>10.1f}%")
+
+
+def _print_comparison(
+    results: dict[str, tuple[list[float], list[list[Stage]], int | None]],
+) -> None:
+    """Side-by-side contact-splitting time, watershed vs. erosion, on the
+    same seeded image(s) -- the comparison BACKLOG.md asked for, now that
+    both have been profiled through the identical harness above (same
+    SynthConfig per seed, same SegmentationParams apart from split_fn, so
+    the splitter is the only thing that can differ between the two rows).
+    """
+    print("=" * 92)
+    print("SPLITTER COMPARISON (same seeded image(s), only split_fn differs)")
+    print("=" * 92)
+    print(f"{'Splitter':<12} {'contact splitting (s)':>24} "
+          f"{'analyze() total (s)':>22} {'% of total':>12}")
+    print("-" * 92)
+
+    means: dict[str, tuple[float, float]] = {}
+    for splitter, (walls, stage_rows, _n) in results.items():
+        mean_wall = sum(walls) / len(walls)
+        mean_split = _mean_stage_seconds(stage_rows, "Contact splitting")
+        means[splitter] = (mean_split, mean_wall)
+        pct = 100.0 * mean_split / mean_wall if mean_wall > 0 else 0.0
+        print(f"{splitter:<12} {mean_split:>24.3f} {mean_wall:>22.3f} {pct:>11.1f}%")
+
+    if "watershed" in means and "erosion" in means and means["watershed"][0] > 0:
+        w_split, _ = means["watershed"]
+        e_split, _ = means["erosion"]
+        ratio = e_split / w_split
+        verb = "faster" if ratio < 1 else "slower"
+        print(f"\nerosion_split's contact-splitting time is {ratio:.2f}x "
+              f"watershed's ({verb}, {abs(ratio - 1) * 100:.1f}% "
+              f"{'less' if ratio < 1 else 'more'} time spent splitting contacts).")
+
+
+def _profile_repeats(
+    args, splitter: str,
+) -> tuple[list[float], list[list[Stage]], int | None]:
+    """Run `args.repeats` profiled analyze() calls (seeds args.seed,
+    args.seed+1, ...) using the SegmentationParams that selects `splitter`
+    (a SPLITTER_PARAMS key), printing one line per seed as it completes.
+    """
+    params = SPLITTER_PARAMS[splitter]
+    walls: list[float] = []
+    stage_rows: list[list[Stage]] = []
+    n_placed = None
+
+    for i in range(args.repeats):
+        seed = args.seed + i
+        cfg = SynthConfig(
+            width=args.width, height=args.height, n_particles=args.n_particles,
+            modality=args.modality, seed=seed, draw_scale_bar=True,
+        )
+        res = generate(cfg)
+        n_placed = res.n_placed
+        wall, stages = profile_once(res.image, nm_per_px=res.nm_per_px, params=params)
+        walls.append(wall)
+        stage_rows.append(stages)
+        print(f"[{splitter}] [seed {seed}] analyze() wall time: {wall:.3f} s "
+              f"({n_placed} particles placed)")
+
+    return walls, stage_rows, n_placed
 
 
 def main() -> None:
@@ -223,32 +376,39 @@ def main() -> None:
     ap.add_argument("--repeats", type=int, default=1,
                      help="profile this many seeds (seed, seed+1, ...) and "
                           "report the mean, to smooth out run-to-run noise")
+    ap.add_argument(
+        "--splitter", choices=list(SPLITTER_PARAMS), default="watershed",
+        help="contact-splitting strategy to profile (default: watershed, "
+             "segmentation.py's own built-in splitter; 'erosion' profiles "
+             "nanometrix.contact_splitters.erosion_split through the same "
+             "SegmentationParams.split_fn seam). Ignored when "
+             "--compare-splitters is given.",
+    )
+    ap.add_argument(
+        "--compare-splitters", action="store_true",
+        help="profile every splitter in SPLITTER_PARAMS on the same seeded "
+             "image(s) and print a side-by-side contact-splitting-time "
+             "comparison, instead of just --splitter",
+    )
     args = ap.parse_args()
 
-    walls: list[float] = []
-    stage_rows: list[list[Stage]] = []
-    n_placed = None
+    seeds_desc = (f"{args.seed}..{args.seed + args.repeats - 1}"
+                  if args.repeats > 1 else args.seed)
+    splitters = list(SPLITTER_PARAMS) if args.compare_splitters else [args.splitter]
 
-    for i in range(args.repeats):
-        seed = args.seed + i
-        cfg = SynthConfig(
-            width=args.width, height=args.height, n_particles=args.n_particles,
-            modality=args.modality, seed=seed, draw_scale_bar=True,
+    results: dict[str, tuple[list[float], list[list[Stage]], int | None]] = {}
+    for splitter in splitters:
+        walls, stage_rows, n_placed = _profile_repeats(args, splitter)
+        results[splitter] = (walls, stage_rows, n_placed)
+        print()
+        _print_report(
+            args.width, args.height, n_placed, seeds_desc, walls, stage_rows,
+            splitter=splitter if args.compare_splitters else None,
         )
-        res = generate(cfg)
-        n_placed = res.n_placed
-        wall, stages = profile_once(res.image, nm_per_px=res.nm_per_px)
-        walls.append(wall)
-        stage_rows.append(stages)
-        print(f"[seed {seed}] analyze() wall time: {wall:.3f} s "
-              f"({n_placed} particles placed)")
+        print()
 
-    print()
-    _print_report(
-        args.width, args.height, n_placed,
-        f"{args.seed}..{args.seed + args.repeats - 1}" if args.repeats > 1 else args.seed,
-        walls, stage_rows,
-    )
+    if args.compare_splitters:
+        _print_comparison(results)
 
 
 if __name__ == "__main__":
