@@ -1079,6 +1079,35 @@ runs `main()` end to end for both `--splitter erosion` and
 `--compare-splitters`, in addition to the existing `--splitter watershed`
 (default) coverage.
 
+### `--splitter` CLI flag
+
+The profiling and accuracy comparisons above made `erosion_split` a real,
+documented option, but reaching it still meant writing Python
+(`SegmentationParams(split_fn=erosion_split)`) or running
+`profile_pipeline.py` -- a real analysis run through `cli.py` had no way to
+select it at all. `cli.py` now takes `--splitter {watershed,erosion}`
+(default `watershed`, matching the pre-existing, unchanged behaviour),
+threaded through to `SegmentationParams.split_fn` the same way
+`profile_pipeline.py`'s own `SPLITTER_PARAMS` registry resolves it: `None`
+for `"watershed"` (`segment()`'s built-in splitter) or
+`nanometrix.contact_splitters.erosion_split` for `"erosion"`. It is ignored
+when `--no-split` is given, since `segment()` never consults `split_fn`
+unless `split_touching` is true.
+
+```bash
+python cli.py samples/ --splitter erosion --workers 4   # faster batch run
+```
+
+Verified end-to-end against a real bundled sample, not a mocked result:
+`samples/sem_dense_40nm.png` is dense enough that the two splitters
+genuinely disagree, deterministically, through the full CLI/`analyze()`
+pipeline -- `--splitter watershed` measures 75 particles, `--splitter
+erosion` measures 73. As "Boundary-detection step swap" and the splitter
+comparison above found, this is a live option on a sparser sample where the
+two track closely on accuracy and `erosion_split`'s ~45% speed advantage is
+real headroom (e.g. a `--workers`-parallelised batch), not at the dense end
+where watershed's recall still leads. See `tests/test_cli_splitter.py`.
+
 ## Possible extensions
 
 Swap the classical segmenter for a U-Net or SAM-based one and re-run

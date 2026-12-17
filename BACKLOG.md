@@ -589,7 +589,7 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
 When this list empties, add 2-3 new concrete, genuinely useful items here
 (not busywork) before implementing the next one.
 
-- [ ] `nanometrix.contact_splitters.erosion_split` can currently only be
+- [x] `nanometrix.contact_splitters.erosion_split` can currently only be
       selected by writing Python (`SegmentationParams(split_fn=erosion_split)`)
       or via `profile_pipeline.py --splitter erosion` -- `cli.py` has no flag
       for it at all, even though the README now documents it (see "Profiling
@@ -599,6 +599,24 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       `cli.py` that threads through to `SegmentationParams.split_fn`, so a
       batch run over a sparse sample can actually opt into the faster path
       without editing code.
+      Added `--splitter {watershed,erosion}` (default `watershed`, the
+      pre-existing behaviour, unchanged) to `cli.py`, via a small
+      `SPLITTER_SPLIT_FN` registry mapping the choice to the `split_fn`
+      `analyse_one()` now passes into `SegmentationParams(...)`: `None` for
+      `"watershed"` (segment()'s own built-in splitter) and
+      `nanometrix.contact_splitters.erosion_split` for `"erosion"` --
+      mirroring `profile_pipeline.py`'s existing `SPLITTER_PARAMS` pattern
+      rather than inventing a new one. Ignored when `--no-split` is given,
+      since `segment()` never consults `split_fn` unless `split_touching` is
+      true. Verified end-to-end against a real bundled sample rather than a
+      mocked result: `samples/sem_dense_40nm.png` is dense enough that the
+      two splitters genuinely disagree, deterministically, through the full
+      CLI/`analyze()` pipeline -- `--splitter watershed` (default) measures
+      75 particles, `--splitter erosion` measures 73 -- proving the flag
+      actually reaches `segment()`, not just that it parses. See the updated
+      "Profiling the alternative splitter" section's cross-reference in the
+      README and `tests/test_cli_splitter.py` (6 new tests, full suite now
+      216).
 - [ ] `app.py`'s "Advanced" sidebar (added for `peak_min_distance_frac`,
       `min_solidity`, `min_area_px`) has no way to pick
       `nanometrix.contact_splitters.erosion_split` over the default

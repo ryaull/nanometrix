@@ -12,6 +12,7 @@ Examples
     python cli.py samples/ --confidence-threshold 0.6 # fail below 0.6 OCR confidence
     python cli.py samples/ --min-circularity 0.85     # fail below 0.85 mean circularity
     python cli.py samples/ --workers 4                # analyse a folder in parallel
+    python cli.py samples/ --splitter erosion          # faster contact-splitter
     python cli.py --demo                              # generate and analyse
     python cli.py --check                             # is scale-bar OCR usable here?
 """
@@ -30,13 +31,30 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from nanometrix import AnalysisResult, BULK_DENSITY_G_CM3, analyze  # noqa: E402
+from nanometrix.contact_splitters import erosion_split         # noqa: E402
 from nanometrix.io import load_grayscale                      # noqa: E402
-from nanometrix.segmentation import SegmentationParams        # noqa: E402
+from nanometrix.segmentation import SegmentationParams, SplitFn  # noqa: E402
 from nanometrix.viz import (                                  # noqa: E402
     distribution_figure, overlay_figure, shape_figure,
 )
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
+
+# --splitter's choices -> the SegmentationParams.split_fn each one selects.
+# "watershed" (the default) leaves split_fn at None, which segment() reads as
+# "use its own built-in _split_watershed" -- so --splitter watershed (or no
+# flag at all) is exactly the pre-existing behaviour, unchanged. "erosion"
+# selects nanometrix.contact_splitters.erosion_split, the independent
+# connected-components-plus-erosion splitter profile_pipeline.py's
+# `--splitter erosion`/`--compare-splitters` already measures as ~45% cheaper
+# and competitive on accuracy away from heavy packing density (see the
+# README's "Profiling the alternative splitter" section) -- until now only
+# reachable by writing Python or through that profiling script, not from a
+# real analysis run.
+SPLITTER_SPLIT_FN: dict[str, SplitFn | None] = {
+    "watershed": None,
+    "erosion": erosion_split,
+}
 
 
 def load_image(path: Path) -> np.ndarray:
@@ -50,6 +68,7 @@ def analyse_one(path: Path, args, outdir: Path) -> tuple[pd.DataFrame, AnalysisR
         min_area_px=args.min_area,
         split_touching=not args.no_split,
         exclude_border=not args.keep_border,
+        split_fn=SPLITTER_SPLIT_FN[args.splitter],
     )
     result = analyze(
         image,
@@ -323,6 +342,17 @@ def main(argv=None) -> int:
                     help="smallest accepted particle, in pixels")
     ap.add_argument("--no-split", action="store_true",
                     help="skip watershed separation of touching particles")
+    ap.add_argument("--splitter", default="watershed",
+                    choices=list(SPLITTER_SPLIT_FN),
+                    help="contact-splitting strategy for touching particles: "
+                         "'watershed' (default) is segmentation.py's own "
+                         "built-in splitter; 'erosion' selects "
+                         "nanometrix.contact_splitters.erosion_split, a "
+                         "simpler, ~45%% cheaper alternative that is "
+                         "competitive on accuracy away from heavy packing "
+                         "density (see the README's 'Profiling the "
+                         "alternative splitter' section) -- ignored when "
+                         "--no-split is given")
     ap.add_argument("--keep-border", action="store_true",
                     help="keep particles clipped by the frame (biases sizes low)")
     ap.add_argument("--refine", action="store_true",
