@@ -18,6 +18,7 @@ import pandas as pd
 import streamlit as st
 
 from nanometrix import BULK_DENSITY_G_CM3, SynthConfig, analyze, generate
+from nanometrix.contact_splitters import erosion_split
 from nanometrix.io import load_grayscale
 from nanometrix.segmentation import SegmentationParams
 from nanometrix.viz import distribution_figure, overlay_figure, shape_figure
@@ -57,7 +58,7 @@ with st.sidebar:
         "Particle contrast", ["auto", "bright", "dark"], index=0,
         help="Bright for most SEM, dark for most TEM. Auto decides from the image.",
     )
-    split = st.checkbox("Separate touching particles (watershed)", value=True)
+    split = st.checkbox("Separate touching particles", value=True)
     exclude_border = st.checkbox(
         "Discard particles clipped by the frame", value=True,
         help="A clipped particle only shows part of itself, so measuring it "
@@ -102,6 +103,36 @@ with st.sidebar:
                  "split touching pairs; raise it to more aggressively "
                  "reject unsplit clumps and debris.",
         )
+        splitter = st.selectbox(
+            "Contact-splitting strategy", ["watershed", "erosion"], index=0,
+            key="splitter",
+            help="Only used when separating touching particles, above. "
+                 "'watershed' (default) is the built-in splitter: it finds "
+                 "likely particle centres from the distance transform and "
+                 "grows each one out with a marker-controlled watershed. "
+                 "'erosion' selects "
+                 "nanometrix.contact_splitters.erosion_split, a simpler, "
+                 "~45% cheaper alternative that is competitive on accuracy "
+                 "away from heavy packing density -- see 'Profiling the "
+                 "alternative splitter' under Engineering notes in the "
+                 "README.",
+        )
+        erosion_radius_frac = SegmentationParams.erosion_radius_frac
+        if splitter == "erosion":
+            erosion_radius_frac = st.slider(
+                "Erosion radius fraction", 0.10, 0.95,
+                SegmentationParams.erosion_radius_frac, step=0.05,
+                key="erosion_radius_frac",
+                help="Only used by the erosion splitter, above. The "
+                     "structuring-element radius used to shrink touching "
+                     "particles apart before reassigning every pixel to "
+                     "its nearest surviving seed, as a fraction of the "
+                     "estimated particle radius -- the same practical "
+                     "role peak_min_distance_frac plays for watershed. "
+                     "Too low and touching particles are not fully "
+                     "separated; too high and a particle's own seed can "
+                     "be eroded away entirely.",
+            )
 
     st.header("Material")
     material = st.selectbox(
@@ -142,6 +173,8 @@ params = SegmentationParams(
     exclude_border=exclude_border, min_area_px=int(min_area),
     peak_min_distance_frac=peak_min_distance_frac,
     min_solidity=min_solidity,
+    split_fn=erosion_split if splitter == "erosion" else None,
+    erosion_radius_frac=erosion_radius_frac,
 )
 
 with st.spinner("Analysing..."):

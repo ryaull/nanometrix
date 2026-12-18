@@ -27,6 +27,13 @@ APP_PATH = Path(__file__).resolve().parent.parent / "app.py"
 SAMPLES_DIR = Path(__file__).resolve().parent.parent / "samples"
 SAMPLE_IMAGES = sorted(SAMPLES_DIR.glob("*.png"))
 
+# Dense enough that the watershed and erosion contact-splitters genuinely
+# disagree, deterministically -- the same image tests/test_cli_splitter.py
+# uses to prove cli.py's --splitter flag reaches segment(): --splitter
+# watershed (default) keeps 75 particles through the full analyze()
+# pipeline, --splitter erosion keeps 73.
+DENSE_SAMPLE = SAMPLES_DIR / "sem_dense_40nm.png"
+
 
 def test_sample_images_are_present():
     # If this fails, every parametrized test below is meaningless -- make
@@ -182,3 +189,124 @@ def test_advanced_peak_min_distance_frac_slider_actually_changes_the_result():
     n_high = _particle_count(at_high)
 
     assert n_low != n_high
+
+
+def test_advanced_section_exposes_a_splitter_choice_defaulting_to_watershed():
+    """BACKLOG.md: before this, `app.py`'s "Advanced" expander had no way to
+    pick `nanometrix.contact_splitters.erosion_split` over the default
+    watershed splitter -- `cli.py`'s `--splitter` flag and
+    `profile_pipeline.py`'s `--splitter`/`--compare-splitters` could already
+    reach it, but Streamlit UI users could not. This checks the "Advanced"
+    expander exposes a "watershed"/"erosion" choice, defaulting to
+    "watershed" so existing behaviour is unchanged for anyone who never
+    touches it."""
+    at = AppTest.from_file(str(APP_PATH))
+    at.run(timeout=60)
+
+    assert not at.exception, at.exception
+    advanced = next(e for e in at.expander if e.label == "Advanced")
+
+    selectboxes_by_key = {s.key: s for s in advanced.selectbox}
+    assert "splitter" in selectboxes_by_key
+    splitter = selectboxes_by_key["splitter"]
+    assert splitter.options == ["watershed", "erosion"]
+    assert splitter.value == "watershed"
+    assert splitter.help, "splitter has no help text"
+
+
+def test_erosion_radius_slider_only_appears_once_erosion_is_selected():
+    """`SegmentationParams.erosion_radius_frac` is the erosion splitter's
+    one knob and has no meaning for watershed, so its slider should stay
+    hidden until "erosion" is actually picked -- not clutter the Advanced
+    expander for the common case, matching how `manual_nm_px`'s number
+    input above is already conditional on `auto_cal`."""
+    at = AppTest.from_file(str(APP_PATH))
+    at.run(timeout=60)
+    advanced = next(e for e in at.expander if e.label == "Advanced")
+    assert "erosion_radius_frac" not in {s.key for s in advanced.slider}
+
+    at.selectbox(key="splitter").set_value("erosion")
+    at.run(timeout=60)
+    assert not at.exception, at.exception
+
+    advanced = next(e for e in at.expander if e.label == "Advanced")
+    sliders_by_key = {s.key: s for s in advanced.slider}
+    assert "erosion_radius_frac" in sliders_by_key
+    radius_slider = sliders_by_key["erosion_radius_frac"]
+    assert radius_slider.value == SegmentationParams.erosion_radius_frac
+    assert radius_slider.help, "erosion_radius_frac has no help text"
+
+
+def test_splitter_choice_actually_changes_the_result():
+    """Not just decorative: proves the selectbox's value really reaches
+    `analyze()` through `SegmentationParams(split_fn=...)` in `app.py`,
+    the same way test_advanced_min_solidity_slider_actually_changes_the_result
+    proves that slider's wiring. Uses the same dense bundled sample and the
+    same expected particle counts (75 vs. 73) that
+    tests/test_cli_splitter.py's
+    test_splitter_erosion_changes_real_particle_count_on_dense_sample
+    already pins for cli.py's --splitter flag against the identical
+    analyze() pipeline -- confirming the web app's split_fn reaches
+    segment() the same way the CLI's does, not a coincidentally similar
+    but separate code path."""
+    at_watershed = AppTest.from_file(str(APP_PATH))
+    at_watershed.run(timeout=60)
+    at_watershed.file_uploader[0].set_value(
+        (DENSE_SAMPLE.name, DENSE_SAMPLE.read_bytes(), "image/png")
+    )
+    at_watershed.run(timeout=120)
+    assert not at_watershed.exception, at_watershed.exception
+    n_watershed = _particle_count(at_watershed)
+
+    at_erosion = AppTest.from_file(str(APP_PATH))
+    at_erosion.run(timeout=60)
+    at_erosion.file_uploader[0].set_value(
+        (DENSE_SAMPLE.name, DENSE_SAMPLE.read_bytes(), "image/png")
+    )
+    at_erosion.run(timeout=60)
+    at_erosion.selectbox(key="splitter").set_value("erosion")
+    at_erosion.run(timeout=120)
+    assert not at_erosion.exception, at_erosion.exception
+    n_erosion = _particle_count(at_erosion)
+
+    assert n_watershed == 75
+    assert n_erosion == 73
+    assert n_watershed != n_erosion
+
+
+def _uncheck_separate_touching_particles(at: AppTest) -> None:
+    checkbox = next(
+        cb for cb in at.checkbox if cb.label == "Separate touching particles"
+    )
+    checkbox.set_value(False)
+
+
+def test_splitter_ignored_when_separate_touching_particles_is_off():
+    """Mirrors tests/test_cli_splitter.py's
+    test_splitter_ignored_when_no_split_is_given: segment() never consults
+    split_fn unless split_touching is True (see segmentation.py), so
+    picking "erosion" while "Separate touching particles" is unchecked
+    should behave exactly like leaving the splitter at "watershed" with
+    splitting off."""
+    at_plain = AppTest.from_file(str(APP_PATH))
+    at_plain.run(timeout=60)
+    at_plain.file_uploader[0].set_value(
+        (DENSE_SAMPLE.name, DENSE_SAMPLE.read_bytes(), "image/png")
+    )
+    at_plain.run(timeout=60)
+    _uncheck_separate_touching_particles(at_plain)
+    at_plain.run(timeout=120)
+
+    at_with_erosion = AppTest.from_file(str(APP_PATH))
+    at_with_erosion.run(timeout=60)
+    at_with_erosion.file_uploader[0].set_value(
+        (DENSE_SAMPLE.name, DENSE_SAMPLE.read_bytes(), "image/png")
+    )
+    at_with_erosion.run(timeout=60)
+    _uncheck_separate_touching_particles(at_with_erosion)
+    at_with_erosion.selectbox(key="splitter").set_value("erosion")
+    at_with_erosion.run(timeout=120)
+
+    assert not at_plain.exception, at_plain.exception
+    assert not at_with_erosion.exception, at_with_erosion.exception
+    assert _particle_count(at_plain) == _particle_count(at_with_erosion)

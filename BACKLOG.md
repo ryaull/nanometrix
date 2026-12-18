@@ -617,7 +617,7 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       "Profiling the alternative splitter" section's cross-reference in the
       README and `tests/test_cli_splitter.py` (6 new tests, full suite now
       216).
-- [ ] `app.py`'s "Advanced" sidebar (added for `peak_min_distance_frac`,
+- [x] `app.py`'s "Advanced" sidebar (added for `peak_min_distance_frac`,
       `min_solidity`, `min_area_px`) has no way to pick
       `nanometrix.contact_splitters.erosion_split` over the default
       watershed splitter, or to tune its one knob
@@ -625,6 +625,28 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       no access to the alternative splitter at all, CLI or library code
       only. Add a splitter choice (and, when erosion is selected, its
       radius-fraction slider) to the same Advanced expander.
+      Added a "Contact-splitting strategy" selectbox (`watershed`/`erosion`,
+      default `watershed`, unchanged pre-existing behaviour) to the same
+      Advanced expander, mirroring `cli.py`'s `SPLITTER_SPLIT_FN` registry:
+      `None` for `"watershed"` and
+      `nanometrix.contact_splitters.erosion_split` for `"erosion"`, fed into
+      the existing `SegmentationParams(...)` construction via a new
+      `split_fn=` argument. A second slider for
+      `SegmentationParams.erosion_radius_frac` (default 0.35) appears only
+      once `erosion` is selected, so the expander stays uncluttered for the
+      common case -- the same pattern the sidebar already uses for
+      `manual_nm_px` (conditional on `auto_cal`). Also renamed the "Separate
+      touching particles (watershed)" checkbox to drop the now-inaccurate
+      "(watershed)" suffix, since that checkbox toggles `split_touching`
+      for either backend. Verified end-to-end against the same real bundled
+      sample and real counts `tests/test_cli_splitter.py` already pins for
+      the CLI flag, through the actual Streamlit script
+      (`streamlit.testing.v1.AppTest`), not a mocked pipeline:
+      `samples/sem_dense_40nm.png` with the dropdown left at `watershed`
+      measures 75 particles; switching to `erosion` measures 73 --
+      confirming the dropdown's value reaches `segment()`, not just that it
+      renders. 5 new tests in `tests/test_app_smoke.py` (full suite now
+      220).
 - [ ] `profile_pipeline.py --compare-splitters`'s erosion-vs-watershed timing
       comparison only measures one dense, default image (1,100 particles,
       ~68% coverage). "Boundary-detection step swap" under Validation shows

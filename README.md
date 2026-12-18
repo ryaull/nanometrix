@@ -1108,6 +1108,26 @@ two track closely on accuracy and `erosion_split`'s ~45% speed advantage is
 real headroom (e.g. a `--workers`-parallelised batch), not at the dense end
 where watershed's recall still leads. See `tests/test_cli_splitter.py`.
 
+### Web app splitter choice
+
+`--splitter` closed the gap for `cli.py` and `profile_pipeline.py`, but
+`app.py`'s "Advanced" sidebar expander -- already home to `min_area_px`,
+`peak_min_distance_frac` and `min_solidity` -- still had no way to pick
+`erosion_split` at all; a Streamlit user was stuck with the built-in
+watershed splitter regardless of packing density. The expander now also
+has a "Contact-splitting strategy" dropdown (`watershed`/`erosion`,
+defaulting to `watershed`, so nothing changes for anyone who leaves it
+alone) and, only once `erosion` is selected, a second slider for its one
+knob, `erosion_radius_frac` (defaulting to `SegmentationParams`' own 0.35).
+Both feed the same `SegmentationParams(split_fn=..., erosion_radius_frac=...)`
+construction the other sliders already feed, and are ignored, like the CLI
+flag, whenever "Separate touching particles" is unchecked. Verified against
+the same bundled `samples/sem_dense_40nm.png` and the same real counts as
+`--splitter`, through the actual Streamlit script (`streamlit.testing.v1
+.AppTest`), not a mocked pipeline: the dropdown defaults to `watershed` and
+measures 75 particles; switching it to `erosion` measures 73. See
+`tests/test_app_smoke.py`.
+
 ## Possible extensions
 
 Swap the classical segmenter for a U-Net or SAM-based one and re-run
