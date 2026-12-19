@@ -21,16 +21,33 @@ split function actually ran, that `_mean_stage_seconds()` (the small helper
 `--compare-splitters` uses to compare the two) averages and fails loudly on
 an ambiguous label, and that `main()` itself runs end to end for both new
 flags.
+
+Also covers `--density-sweep` (BACKLOG.md: `--compare-splitters` only ever
+measured the speed gap on one dense, default-density image, so whether the
+~45% figure holds at other densities or was an artefact of that one image
+was never actually checked) -- that `_profile_repeats()`'s new
+`n_particles=` override and mean-coverage return work, that
+`_print_density_sweep_summary()` computes the right ratio per density and
+range across them, and that `main()` runs the whole sweep end to end and
+prints both the per-density reports and the final summary table.
 """
 
 from __future__ import annotations
 
 import sys
+import types
 
 import pytest
 
 import profile_pipeline
-from profile_pipeline import SPLITTER_PARAMS, Stage, _mean_stage_seconds, profile_once
+from profile_pipeline import (
+    SPLITTER_PARAMS,
+    Stage,
+    _mean_stage_seconds,
+    _print_density_sweep_summary,
+    _profile_repeats,
+    profile_once,
+)
 from nanometrix.contact_splitters import erosion_split
 from nanometrix.segmentation import SegmentationParams
 from nanometrix.synth import SynthConfig, generate
@@ -200,3 +217,98 @@ def test_main_compare_splitters_runs_end_to_end_and_prints_comparison(monkeypatc
     assert "SPLITTER COMPARISON" in out
     assert "watershed" in out and "erosion" in out
     assert "contact-splitting time is" in out
+
+
+def _fake_args(**overrides):
+    base = dict(width=320, height=240, n_particles=15, modality="SEM",
+                seed=0, repeats=1)
+    base.update(overrides)
+    return types.SimpleNamespace(**base)
+
+
+def test_profile_repeats_n_particles_override_does_not_mutate_args():
+    # --density-sweep calls _profile_repeats() once per requested density
+    # without touching args.n_particles itself (main()'s own, --density-sweep
+    # -less call path still needs the original value) -- pin that the
+    # override is passed straight through to SynthConfig and args comes back
+    # unchanged.
+    args = _fake_args(n_particles=999)
+
+    walls, stage_rows, n_placed, mean_coverage = _profile_repeats(
+        args, "watershed", n_particles=12
+    )
+
+    assert args.n_particles == 999  # unchanged
+    assert len(walls) == 1
+    assert len(stage_rows) == 1
+    assert n_placed is not None
+    assert 0.0 < mean_coverage < 1.0
+
+
+def test_profile_repeats_defaults_to_args_n_particles_when_not_overridden():
+    args = _fake_args(n_particles=15, repeats=2, seed=5)
+
+    walls, stage_rows, n_placed, mean_coverage = _profile_repeats(args, "erosion")
+
+    assert len(walls) == 2
+    assert len(stage_rows) == 2
+    assert n_placed is not None
+    assert 0.0 <= mean_coverage <= 1.0
+
+
+def test_print_density_sweep_summary_reports_ratio_and_range(capsys):
+    sweep_rows = [
+        (100, 0.10, {"watershed": 1.0, "erosion": 0.5}),
+        (500, 0.40, {"watershed": 2.0, "erosion": 1.2}),
+        (900, 0.70, {"watershed": 4.0, "erosion": 2.8}),
+    ]
+
+    _print_density_sweep_summary(sweep_rows)
+    out = capsys.readouterr().out
+
+    assert "DENSITY SWEEP" in out
+    # ratios: 0.50x, 0.60x, 0.70x
+    assert "0.50x" in out
+    assert "0.60x" in out
+    assert "0.70x" in out
+    assert "ratio range across 3 densities" in out
+    assert "0.50x - 0.70x" in out
+
+
+def test_main_density_sweep_runs_end_to_end_and_prints_summary(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", [
+        "profile_pipeline.py",
+        "--width", "320", "--height", "240",
+        "--density-sweep", "12", "30",
+    ])
+    profile_pipeline.main()
+    out = capsys.readouterr().out
+
+    # One per-density section per requested density, each with its own
+    # --compare-splitters-style report and comparison table...
+    assert "DENSITY: --n-particles 12" in out
+    assert "DENSITY: --n-particles 30" in out
+    assert out.count("SPLITTER COMPARISON") == 2
+    # ...followed by the sweep summary across all of them.
+    assert "DENSITY SWEEP" in out
+    assert out.index("DENSITY SWEEP") > out.index("DENSITY: --n-particles 30")
+
+
+def test_main_density_sweep_ignores_n_particles_and_splitter(monkeypatch, capsys):
+    # --density-sweep documents that --n-particles/--splitter are ignored
+    # when it's given; pin that main() actually takes that branch (the
+    # particle counts printed come from --density-sweep's own list, not
+    # --n-particles) rather than silently falling through to the ordinary
+    # single-run path.
+    monkeypatch.setattr(sys, "argv", [
+        "profile_pipeline.py",
+        "--width", "320", "--height", "240",
+        "--n-particles", "999", "--splitter", "erosion",
+        "--density-sweep", "10",
+    ])
+    profile_pipeline.main()
+    out = capsys.readouterr().out
+
+    assert "DENSITY: --n-particles 10" in out
+    assert "DENSITY: --n-particles 999" not in out
+    assert "DENSITY SWEEP" in out

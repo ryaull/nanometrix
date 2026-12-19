@@ -56,6 +56,15 @@ logic, and what lets `--compare-splitters` run both on identical seeded
 images -- same `SegmentationParams` apart from `split_fn` -- and print their
 contact-splitting times side by side.
 
+`--compare-splitters` only ever measures one packing density (whatever
+`--n-particles` is set to), so it cannot tell a genuine, general speed
+advantage apart from an artefact of that one image. `--density-sweep N1 N2
+...` runs the same comparison once per listed `--n-particles` value and
+finishes with a table of how the erosion/watershed ratio moves across them
+-- see the README's "Profiling the alternative splitter" section for what
+that sweep actually found (the ~45% speed advantage does not hold at low
+density; it reverses).
+
 This is an investigative tool, not library code: it reaches into
 `nanometrix.segmentation`'s private helpers (`_preprocess`,
 `_estimate_radius_px`, `_split_watershed`) purely as *labels* to classify
@@ -77,6 +86,12 @@ Usage
     # Run both splitters on the same seeded image(s) and print a
     # side-by-side contact-splitting-time comparison:
     python profile_pipeline.py --compare-splitters
+
+    # Does that comparison's ~45% speed advantage hold at other packing
+    # densities, or is it an artefact of the single (dense, default)
+    # 1,100-particle image --compare-splitters measures? Sweep --n-particles
+    # across a few densities and report how the ratio moves:
+    python profile_pipeline.py --density-sweep 150 400 700 1100 1700
 """
 
 from __future__ import annotations
@@ -331,32 +346,134 @@ def _print_comparison(
 
 
 def _profile_repeats(
-    args, splitter: str,
-) -> tuple[list[float], list[list[Stage]], int | None]:
+    args, splitter: str, n_particles: int | None = None,
+) -> tuple[list[float], list[list[Stage]], int | None, float]:
     """Run `args.repeats` profiled analyze() calls (seeds args.seed,
     args.seed+1, ...) using the SegmentationParams that selects `splitter`
     (a SPLITTER_PARAMS key), printing one line per seed as it completes.
+
+    `n_particles` overrides `args.n_particles` when given, without mutating
+    `args` itself -- this is what lets `--density-sweep` call this once per
+    requested density. The fourth return value is the mean, across repeats,
+    of `SynthResult.coverage` (actual areal coverage, not just the particle
+    count fed into `SynthConfig`) -- `--density-sweep`'s summary table keys
+    its rows on this, the same quantity `validate.py`'s own density sweep
+    and the README's packing-density tables use, since two images with the
+    same `n_particles` can differ in coverage (particle size is drawn from a
+    log-normal, not fixed) while two with the same coverage are genuinely
+    comparable.
     """
     params = SPLITTER_PARAMS[splitter]
+    n_particles = args.n_particles if n_particles is None else n_particles
     walls: list[float] = []
     stage_rows: list[list[Stage]] = []
+    coverages: list[float] = []
     n_placed = None
 
     for i in range(args.repeats):
         seed = args.seed + i
         cfg = SynthConfig(
-            width=args.width, height=args.height, n_particles=args.n_particles,
+            width=args.width, height=args.height, n_particles=n_particles,
             modality=args.modality, seed=seed, draw_scale_bar=True,
         )
         res = generate(cfg)
         n_placed = res.n_placed
+        coverages.append(res.coverage)
         wall, stages = profile_once(res.image, nm_per_px=res.nm_per_px, params=params)
         walls.append(wall)
         stage_rows.append(stages)
         print(f"[{splitter}] [seed {seed}] analyze() wall time: {wall:.3f} s "
               f"({n_placed} particles placed)")
 
-    return walls, stage_rows, n_placed
+    mean_coverage = sum(coverages) / len(coverages) if coverages else float("nan")
+    return walls, stage_rows, n_placed, mean_coverage
+
+
+def _run_density_sweep(args) -> None:
+    """`--density-sweep`: run the full `--compare-splitters` comparison once
+    per requested `--n-particles` value, then print a summary table of how
+    the erosion/watershed contact-splitting speed ratio moves across them.
+
+    Each density gets the same per-density report `--compare-splitters`
+    already prints (so the absolute numbers behind the summary row are
+    still there to check), followed by the sweep table itself.
+    """
+    seeds_desc = (f"{args.seed}..{args.seed + args.repeats - 1}"
+                  if args.repeats > 1 else args.seed)
+
+    # (n_particles, mean coverage, {splitter: mean contact-splitting seconds})
+    sweep_rows: list[tuple[int, float, dict[str, float]]] = []
+
+    for n_particles in args.density_sweep:
+        print("=" * 92)
+        print(f"DENSITY: --n-particles {n_particles}")
+        print("=" * 92)
+
+        results: dict[str, tuple[list[float], list[list[Stage]], int | None]] = {}
+        coverage_by_splitter: dict[str, float] = {}
+        for splitter in SPLITTER_PARAMS:
+            walls, stage_rows, n_placed, mean_coverage = _profile_repeats(
+                args, splitter, n_particles=n_particles,
+            )
+            results[splitter] = (walls, stage_rows, n_placed)
+            coverage_by_splitter[splitter] = mean_coverage
+            print()
+            _print_report(
+                args.width, args.height, n_placed, seeds_desc, walls,
+                stage_rows, splitter=splitter,
+            )
+            print()
+
+        _print_comparison(results)
+        print()
+
+        split_seconds = {
+            splitter: _mean_stage_seconds(stage_rows, "Contact splitting")
+            for splitter, (_walls, stage_rows, _n) in results.items()
+        }
+        # Same seeded images for both splitters (only split_fn differs), so
+        # their coverages should already agree; average the two rather than
+        # picking one arbitrarily in case the splitter itself nudges which
+        # pixels end up foreground at the margin.
+        mean_coverage = sum(coverage_by_splitter.values()) / len(coverage_by_splitter)
+        sweep_rows.append((n_particles, mean_coverage, split_seconds))
+
+    _print_density_sweep_summary(sweep_rows)
+
+
+def _print_density_sweep_summary(
+    sweep_rows: list[tuple[int, float, dict[str, float]]],
+) -> None:
+    """The table `--density-sweep` exists to produce: does erosion_split's
+    contact-splitting speed advantage over watershed hold across densities,
+    or was the ~45% figure "Profiling the alternative splitter" measured at
+    one (dense, default) image an artefact of how much splitting work that
+    particular density forces? Printed so the answer is read off directly
+    from real measurements at each density, not assumed from one of them.
+    """
+    print("=" * 92)
+    print("DENSITY SWEEP: erosion vs. watershed contact-splitting time by density")
+    print("=" * 92)
+    print(f"{'n_particles':>11} {'coverage':>9} {'watershed (s)':>14} "
+          f"{'erosion (s)':>12} {'erosion/watershed':>18}")
+    print("-" * 92)
+
+    ratios: list[float] = []
+    for n_particles, coverage, split_seconds in sweep_rows:
+        w = split_seconds.get("watershed", float("nan"))
+        e = split_seconds.get("erosion", float("nan"))
+        ratio = e / w if w > 0 else float("nan")
+        if w > 0:
+            ratios.append(ratio)
+        print(f"{n_particles:>11d} {coverage:>8.1%} {w:>14.3f} {e:>12.3f} "
+              f"{ratio:>17.2f}x")
+
+    if len(ratios) >= 2:
+        print(f"\nratio range across {len(ratios)} densities: "
+              f"{min(ratios):.2f}x - {max(ratios):.2f}x "
+              f"(spread {max(ratios) - min(ratios):.2f}). The per-density "
+              "reports above have the absolute contact-splitting and "
+              "analyze() times behind each row.")
 
 
 def main() -> None:
@@ -390,7 +507,24 @@ def main() -> None:
              "image(s) and print a side-by-side contact-splitting-time "
              "comparison, instead of just --splitter",
     )
+    ap.add_argument(
+        "--density-sweep", type=int, nargs="+", metavar="N_PARTICLES",
+        help="run the --compare-splitters comparison once per each of these "
+             "--n-particles values (instead of just one) and finish with a "
+             "summary table of how the erosion-vs-watershed contact-"
+             "splitting speed ratio moves with density. Exists to check "
+             "whether 'Profiling the alternative splitter' in the README "
+             "(the ~45%% speed advantage measured at the single, dense, "
+             "default 1,100-particle image) generalizes to other densities "
+             "or is an artefact of that one image. Implies "
+             "--compare-splitters; --splitter and --n-particles are ignored "
+             "when this is given.",
+    )
     args = ap.parse_args()
+
+    if args.density_sweep:
+        _run_density_sweep(args)
+        return
 
     seeds_desc = (f"{args.seed}..{args.seed + args.repeats - 1}"
                   if args.repeats > 1 else args.seed)
@@ -398,7 +532,7 @@ def main() -> None:
 
     results: dict[str, tuple[list[float], list[list[Stage]], int | None]] = {}
     for splitter in splitters:
-        walls, stage_rows, n_placed = _profile_repeats(args, splitter)
+        walls, stage_rows, n_placed, _coverage = _profile_repeats(args, splitter)
         results[splitter] = (walls, stage_rows, n_placed)
         print()
         _print_report(

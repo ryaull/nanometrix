@@ -1064,20 +1064,56 @@ full marker-controlled flood -- but it was measured here, not assumed, the
 same way "Large-image profiling" measured the tiling question above instead
 of guessing.
 
-This does not flip the default: "Boundary-detection step swap" already found
-`erosion_split`'s *recall* falls behind watershed's at high packing density
-(64.0% vs. 86.5% at 71% coverage), and a faster wrong answer is not a trade
-worth making for the dense end of that range. Where it is a live option is
-the opposite end -- a sparser, less-touching sample, where the two already
-track closely on accuracy (the `exp_boundary_detector_erosion()` table
-above) and the speed difference is real headroom, e.g. a
-`--workers`-parallelised batch of many such images where every image's
-per-core cost adds up. `tests/test_profile_pipeline.py` pins
-the new attribution logic directly (the "Contact splitting" stage reports
-`erosion_split`'s own name and never silently falls back to watershed's) and
-runs `main()` end to end for both `--splitter erosion` and
-`--compare-splitters`, in addition to the existing `--splitter watershed`
-(default) coverage.
+That single-density measurement left exactly the question BACKLOG.md asked
+open: is 45% real across densities, or an artefact of how much splitting
+work this one, dense, 1,100-particle image forces? `profile_pipeline.py
+--density-sweep N1 N2 ...` answers it by running the identical comparison at
+several `--n-particles` values on the same 4096x3072 canvas instead of just
+one:
+
+```bash
+python profile_pipeline.py --repeats 3 --seed 20 --density-sweep 150 700 1100 1700
+```
+
+| `n_particles` | coverage | watershed (s) | erosion (s) | erosion/watershed |
+|---:|---:|---:|---:|---:|
+| 150 | 6.3% | 0.860 | 1.895 | 2.20x (slower) |
+| 700 | 29.2% | 1.859 | 2.160 | 1.16x (slower) |
+| 1,100 | 46.0% | 2.780 | 2.317 | 0.83x (faster) |
+| 1,700 | 66.0% | 4.017 | 1.996 | 0.50x (faster) |
+
+The 45% figure does not generalize — it reverses. At low density
+`erosion_split` is *slower* than watershed, not faster (2.20x the time at
+6.3% coverage), and only overtakes it somewhere between ~30% and ~45%
+coverage; past that crossover the gap widens in erosion's favour as density
+keeps climbing (0.50x, i.e. faster still, at 66%). This tracks where each
+algorithm actually spends its time: `_split_watershed`'s `peak_local_max()`
+call and marker-controlled flood cost more the more particles (and touching
+pairs) there are to find and separate, while `erosion_split`'s cost is
+dominated by two whole-image, roughly fixed-cost operations (`cv2.erode`,
+one `distance_transform_edt`) that scan the same 12.6 MP canvas regardless
+of how many particles sit on it — consistent with its wall time staying
+roughly flat (1.9-2.3 s) across a sweep where watershed's climbs from under
+a second to over four. Below the crossover, erosion has nothing to offer:
+"Boundary-detection step swap" already found its recall merely tracks
+watershed's at low density anyway, so there was no accuracy reason to pick
+it there either, and now there is no speed reason.
+
+This also corrects where the practical recommendation below should point.
+The live option is not the sparse end (assumed in an earlier version of this
+section, never actually measured) but the moderate-to-high density band,
+roughly 45-65% coverage, where `erosion_split` is both faster (this sweep)
+and still close on recall (89.4% vs. 97.6% at 60% coverage,
+"Boundary-detection step swap" above) — not the very top of the range
+(68-71% coverage), where it is fastest of all but a faster wrong answer
+isn't worth having: "Boundary-detection step swap" already found its recall
+has fallen well behind watershed's there (63.4% vs. 88.8%). This does not
+flip the default anywhere in the sweep. `tests/test_profile_pipeline.py`
+pins the new attribution logic directly (the "Contact splitting" stage
+reports `erosion_split`'s own name and never silently falls back to
+watershed's) and runs `main()` end to end for `--splitter erosion`,
+`--compare-splitters`, and `--density-sweep`, in addition to the existing
+`--splitter watershed` (default) coverage.
 
 ### `--splitter` CLI flag
 
@@ -1102,11 +1138,14 @@ Verified end-to-end against a real bundled sample, not a mocked result:
 `samples/sem_dense_40nm.png` is dense enough that the two splitters
 genuinely disagree, deterministically, through the full CLI/`analyze()`
 pipeline -- `--splitter watershed` measures 75 particles, `--splitter
-erosion` measures 73. As "Boundary-detection step swap" and the splitter
-comparison above found, this is a live option on a sparser sample where the
-two track closely on accuracy and `erosion_split`'s ~45% speed advantage is
-real headroom (e.g. a `--workers`-parallelised batch), not at the dense end
-where watershed's recall still leads. See `tests/test_cli_splitter.py`.
+erosion` measures 73. As "Boundary-detection step swap" and "Profiling the
+alternative splitter"'s `--density-sweep` measurement above found,
+`erosion_split` is a live option in the moderate-to-high density band
+(roughly 45-65% coverage), where it is both faster than watershed and still
+close on recall -- not at the sparse end (where, despite tracking watershed
+closely on accuracy, it is actually *slower*, not faster) and not at the
+very top of the density range (where it is fastest of all but recall has
+already fallen well behind). See `tests/test_cli_splitter.py`.
 
 ### Web app splitter choice
 

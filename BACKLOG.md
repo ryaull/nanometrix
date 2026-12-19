@@ -647,7 +647,7 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       confirming the dropdown's value reaches `segment()`, not just that it
       renders. 5 new tests in `tests/test_app_smoke.py` (full suite now
       220).
-- [ ] `profile_pipeline.py --compare-splitters`'s erosion-vs-watershed timing
+- [x] `profile_pipeline.py --compare-splitters`'s erosion-vs-watershed timing
       comparison only measures one dense, default image (1,100 particles,
       ~68% coverage). "Boundary-detection step swap" under Validation shows
       erosion's accuracy is competitive at lower packing density, which is
@@ -656,3 +656,63 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       of how much splitting work the dense default image forces) by
       sweeping `--n-particles` across a few densities and reporting how the
       gap moves.
+      Added a `--density-sweep N1 N2 ...` flag to `profile_pipeline.py`: it
+      runs the existing `--compare-splitters` comparison once per listed
+      `--n-particles` value (`_profile_repeats()` grew an `n_particles=`
+      override and now also returns mean `SynthResult.coverage`, so the
+      summary table keys rows on actual areal coverage, not just the raw
+      particle count fed into `SynthConfig`) and finishes with a
+      `_print_density_sweep_summary()` table of the erosion/watershed ratio
+      by density.
+      The result was not what the backlog item assumed: the ~45% figure does
+      **not** hold across densities -- it reverses. Real measurement
+      (`python profile_pipeline.py --repeats 3 --seed 20 --density-sweep 150
+      700 1100 1700`, same 4096x3072 canvas as the existing single-density
+      number): watershed 0.860s/erosion 1.895s at 6.3% coverage (erosion
+      2.20x *slower*), 1.859s/2.160s at 29.2% (1.16x slower), 2.780s/2.317s
+      at 46.0% (0.83x faster), 4.017s/1.996s at 66.0% (0.50x faster, i.e. the
+      gap keeps widening in erosion's favour past the crossover). This
+      matches where each algorithm actually spends its time:
+      `_split_watershed`'s cost scales with particle/touching-pair count,
+      while `erosion_split`'s is dominated by two whole-image, roughly
+      fixed-cost operations (`cv2.erode`, one `distance_transform_edt`), so
+      its wall time stays close to flat across the sweep while watershed's
+      climbs. This corrected a real, previously-unverified claim in the
+      README (both "Profiling the alternative splitter" and the `--splitter`
+      CLI flag section recommended erosion for *sparse* samples as "real
+      headroom" -- backwards; the live option is the moderate-to-high
+      density band, ~45-65% coverage, not the sparse end where it is
+      actually slower with no accuracy upside either). See the updated
+      "Profiling the alternative splitter" section in the README for the
+      full table and mechanism, and `tests/test_profile_pipeline.py` (6 new
+      tests: `_profile_repeats()`'s override/coverage return and
+      non-mutation of `args`, `_print_density_sweep_summary()`'s ratio and
+      range computation, and `main()` running `--density-sweep` end to end
+      including that it ignores `--n-particles`/`--splitter` when given;
+      full suite now 225).
+
+- [ ] `--density-sweep`'s finding (the erosion/watershed speed crossover
+      sits somewhere between ~30% and ~45% coverage) was only bracketed by
+      4 sample points, not located precisely. Add a `validate.py` experiment
+      (alongside `exp_boundary_detector_erosion()`) that reuses
+      `profile_pipeline.py`'s profiling machinery across `exp_density()`'s
+      same packing-density grid, so the crossover coverage is tracked by the
+      regression suite over time instead of only existing as a one-off
+      manual measurement in the README.
+- [ ] Neither `cli.py --splitter`'s argparse help text nor `app.py`'s
+      "Contact-splitting strategy" selectbox mentions *when* `erosion` is
+      actually a good choice -- a user has to go read the README's
+      "Profiling the alternative splitter" section to learn it only wins in
+      the ~45-65% coverage band. Add a one-line summary of that
+      recommendation to both help strings (CLI `help=` text and the
+      Streamlit selectbox's `help=` tooltip).
+- [ ] `tests/test_profile_pipeline.py`'s new density-sweep tests check that
+      `_profile_repeats()` returns a plausible mean coverage, but nothing
+      pins that coverage actually increases monotonically with the
+      `n_particles` values passed to `--density-sweep` -- a regression in
+      `SynthConfig`'s particle-placement logic (e.g. `max_place_attempts`
+      silently capping how many particles actually get placed) could flatten
+      real density differences between sweep points without any existing
+      test noticing. Add a regression test asserting monotonicity for a
+      `--density-sweep`-style run across a small increasing `n_particles`
+      list.
