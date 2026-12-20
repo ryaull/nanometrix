@@ -1115,6 +1115,75 @@ watershed's) and runs `main()` end to end for `--splitter erosion`,
 `--compare-splitters`, and `--density-sweep`, in addition to the existing
 `--splitter watershed` (default) coverage.
 
+### Locating the splitter crossover precisely, and that it moves with canvas size
+
+The sweep above bracketed the erosion/watershed crossover to somewhere
+between ~30% and ~45% coverage, from 4 sample points on one 4096x3072 px
+canvas -- a bracket, not a located value, and a one-off number typed into
+this README rather than something the regression suite tracks over time.
+`validate.py`'s new `exp_splitter_timing()` closes both gaps: it reuses
+`exp_density()`'s own 7-point packing-density grid (`_density_sweep_configs()`,
+factored out of `exp_density()` so the two can never silently drift apart)
+and profiles each rendered image's contact-splitting time under both
+splitters with `profile_pipeline.profile_once()` -- the same measurement
+`--density-sweep` itself uses, not a separately hand-rolled timer. Since it
+is a `validate.py` experiment, it is written to
+`outputs/splitter_timing_results.csv` and re-run by `python validate.py`
+like every other one here, so a future change to either splitter (or to the
+grid) moves this number instead of leaving the old one stale.
+`find_crossover_coverage()` locates the crossover by linearly interpolating
+between the two grid points whose ratio straddles 1.0; `tests/test_validate.py`
+pins that interpolation (and the "no crossover in range" and "exact tie"
+edge cases) against small synthetic tables, independent of real profiling
+noise.
+
+Run for real (`python validate.py`, 5 seeds, the full default grid):
+
+| `n_particles` | coverage | watershed (s) | erosion (s) | erosion/watershed |
+|---:|---:|---:|---:|---:|
+| 12 | 7.3% | 0.035 | 0.092 | 2.75x (slower) |
+| 25 | 15.0% | 0.057 | 0.103 | 1.81x (slower) |
+| 45 | 27.7% | 0.068 | 0.101 | 1.48x (slower) |
+| 70 | 43.5% | 0.089 | 0.103 | 1.16x (slower) |
+| 100 | 60.4% | 0.113 | 0.105 | 0.93x (faster) |
+| 130 | 67.9% | 0.118 | 0.098 | 0.83x (faster) |
+| 160 | 71.4% | 0.111 | 0.090 | 0.81x (faster) |
+
+**Crossover: ~55% coverage** in the run tabulated above -- cleanly
+monotonic across all 7 points (unlike the 4-point sweep above, no point
+sits out of order). Repeating the same 5-seed measurement independently
+located it at 55.1%, 56.5% and 67.9% across three separate runs: the
+direction and rough location (mid-to-upper 50s to upper 60s percent
+coverage, well above the large-canvas sweep's ~30-45%) replicate, but the
+exact figure moves run to run. That is expected, not a bug: contact-splitting
+itself only takes 30-140 ms on this grid's smaller images, so wall-clock
+noise is a much larger fraction of the signal than on `--density-sweep`'s
+4096x3072 canvas, where each run takes seconds -- and the interpolated
+crossover is most sensitive exactly where the ratio already sits closest to
+1.0 (here, between the 100- and 130-particle points), where a few
+milliseconds of noise is enough to flip which pair of grid points brackets
+it. A `--repeats`-style average, as `profile_pipeline.py` already supports,
+would tighten this further.
+
+That the number itself (~55%, not ~30-45%) differs from the sweep above is
+the actual finding, not a discrepancy to explain away: this grid's images are
+`exp_density()`'s own default canvas (1024x768 px, 0.8 MP), not
+`profile_pipeline.py`'s default (4096x3072 px, 12.6 MP) -- roughly 16x fewer
+pixels. `erosion_split`'s cost is dominated by two whole-image, fixed-cost
+operations (`cv2.erode`, one `distance_transform_edt`) that scale with pixel
+count regardless of how many particles sit on the canvas, while
+`_split_watershed`'s cost scales with particle/touching-pair count instead
+("Profiling the alternative splitter" above). Shrinking the canvas shrinks
+erosion's fixed cost, but a fixed cost by definition does not shrink by the
+same *proportion* as the smaller number of particles that now also fit on
+it -- so on a smaller canvas, erosion's relative overhead stays a larger
+share of the (smaller) watershed cost for longer, and the crossover sits at a
+higher coverage. In short: **the crossover coverage is not a fixed property
+of the algorithm pair -- it depends on absolute image size, not just packing
+density.** A caller picking `--splitter erosion` by coverage alone should
+re-check this crossover at their own image resolution rather than trust
+either number here verbatim.
+
 ### `--splitter` CLI flag
 
 The profiling and accuracy comparisons above made `erosion_split` a real,

@@ -32,6 +32,11 @@ What is measured
 8. The same swap again, this time against a genuinely independent splitter
    (`nanometrix.contact_splitters.erosion_split`) whose code does not live
    inside segmentation.py at all, not just one of its own parameters.
+9. Where the erosion/watershed contact-splitting speed crossover
+   (`profile_pipeline.py --density-sweep`'s finding, bracketed there to
+   ~30-45% coverage by 4 sample points) actually sits, located by
+   interpolating across the same 7-point packing-density grid as (2),
+   instead of a one-off manual measurement.
 
 Run:  python validate.py            (full)
       python validate.py --quick    (fewer seeds)
@@ -168,6 +173,20 @@ def exp_baseline(seeds: int) -> pd.DataFrame:
     return _run(cfgs)
 
 
+def _density_sweep_configs(seeds: int) -> list[SynthConfig]:
+    """The exact packing-density grid `exp_density()` scores against,
+    factored out of it so every caller that needs the identical (seed,
+    config) pairs -- `exp_boundary_detector()`, `exp_boundary_detector_erosion()`,
+    and now `exp_splitter_timing()` below -- provably shares one definition
+    instead of a hand-copied duplicate that could silently drift out of sync.
+    """
+    return [
+        SynthConfig(seed=200 + s, modality="SEM", median_diameter_nm=40,
+                    nm_per_px=0.5, n_particles=n)
+        for n in (12, 25, 45, 70, 100, 130, 160) for s in range(seeds)
+    ]
+
+
 def exp_density(seeds: int, params=None) -> pd.DataFrame:
     """Packing-density sweep. `params` lets a caller swap out the whole
     segmentation stage (see `exp_boundary_detector` below) while reusing
@@ -175,12 +194,7 @@ def exp_density(seeds: int, params=None) -> pd.DataFrame:
     rendered images -- as the default run, so the only thing that can differ
     between two calls is the segmenter itself.
     """
-    cfgs = [
-        SynthConfig(seed=200 + s, modality="SEM", median_diameter_nm=40,
-                    nm_per_px=0.5, n_particles=n)
-        for n in (12, 25, 45, 70, 100, 130, 160) for s in range(seeds)
-    ]
-    return _run(cfgs, params=params)
+    return _run(_density_sweep_configs(seeds), params=params)
 
 
 def exp_resolution(seeds: int) -> pd.DataFrame:
@@ -307,6 +321,99 @@ def exp_boundary_detector_erosion(seeds: int) -> pd.DataFrame:
     from nanometrix.contact_splitters import erosion_split
     from nanometrix.segmentation import SegmentationParams
     return exp_density(seeds, params=SegmentationParams(split_fn=erosion_split))
+
+
+def exp_splitter_timing(seeds: int) -> pd.DataFrame:
+    """Where does the watershed/erosion contact-splitting speed crossover
+    actually sit, as a coverage percentage?
+
+    `profile_pipeline.py --density-sweep` already found that `erosion_split`
+    is *slower* than watershed at low packing density and only overtakes it
+    somewhere between ~30% and ~45% coverage (see the README's "Profiling
+    the alternative splitter" section) -- but that was 4 sample points on one
+    large (4096x3072 px) synthetic canvas, enough to bracket the crossover,
+    not locate it. This instead reuses `exp_density()`'s own 7-point
+    packing-density grid (`_density_sweep_configs()`, the same (seed,
+    config) pairs already scored for accuracy by `exp_density()` /
+    `exp_boundary_detector_erosion()` above, at that grid's own smaller
+    default canvas size -- not profile_pipeline.py's default -- so this is a
+    genuinely new measurement, not a re-plot of the README's existing
+    numbers) and profiles each rendered image's contact-splitting time under
+    both splitters with profile_pipeline.py's own `profile_once()`, rather
+    than a hand-rolled timer that could disagree with how
+    `profile_pipeline.py` itself measures the same thing.
+
+    Unlike `evaluate()`, this does not re-run `analyze()` through cProfile a
+    second time for scoring -- it calls `profile_once()` directly on each
+    `generate()`'d image, so the measured contact-splitting seconds are not
+    conflated with an unrelated accuracy pass.
+
+    Returns one row per (config, seed) -- not aggregated across seeds, so a
+    caller that wants the per-density means `find_crossover_coverage()`
+    needs groups by `n_particles_cfg` itself: `n_particles_cfg`, `seed`,
+    `coverage`, `watershed_seconds`, `erosion_seconds`, `ratio`
+    (erosion/watershed; <1 means erosion is faster).
+    """
+    from profile_pipeline import SPLITTER_PARAMS, profile_once
+
+    rows = []
+    for cfg in _density_sweep_configs(seeds):
+        truth = generate(cfg)
+        row = {
+            "n_particles_cfg": cfg.n_particles,
+            "seed": cfg.seed,
+            "coverage": truth.coverage,
+        }
+        for splitter, params in SPLITTER_PARAMS.items():
+            _wall, stages = profile_once(
+                truth.image, nm_per_px=truth.nm_per_px, params=params)
+            matches = [s.seconds for s in stages if "Contact splitting" in s.label]
+            assert len(matches) == 1, (
+                f"expected exactly one 'Contact splitting' stage for "
+                f"splitter {splitter!r}, found {len(matches)}: "
+                f"{[s.label for s in stages]}"
+            )
+            row[f"{splitter}_seconds"] = matches[0]
+        row["ratio"] = (row["erosion_seconds"] / row["watershed_seconds"]
+                         if row["watershed_seconds"] > 0 else float("nan"))
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def find_crossover_coverage(df: pd.DataFrame) -> float | None:
+    """Linearly interpolate the areal coverage at which erosion_split's mean
+    contact-splitting time first drops below watershed's (the
+    erosion/watershed ratio crosses 1.0), from `exp_splitter_timing()`'s
+    per-(config, seed) rows.
+
+    Aggregates to one point per `n_particles_cfg` first (mean coverage, mean
+    watershed/erosion seconds across seeds), sorts by coverage, then walks
+    the points looking for the first adjacent pair whose ratio straddles
+    1.0 and interpolates linearly between them. Returns `None` if the grid
+    never actually crosses -- every point lands on the same side (a grid too
+    coarse or narrow to bracket it, or a future change to either splitter
+    that removes the crossover entirely) -- rather than silently reporting a
+    number the data doesn't support.
+    """
+    g = (df.groupby("n_particles_cfg")
+           .agg(coverage=("coverage", "mean"),
+                watershed_seconds=("watershed_seconds", "mean"),
+                erosion_seconds=("erosion_seconds", "mean"))
+           .reset_index()
+           .sort_values("coverage"))
+    g["ratio"] = g["erosion_seconds"] / g["watershed_seconds"]
+    rows = g.to_dict("records")
+
+    for a, b in zip(rows, rows[1:]):
+        ra, rb = a["ratio"], b["ratio"]
+        if ra == 1.0:
+            return float(a["coverage"])
+        if (ra - 1.0) * (rb - 1.0) < 0:  # straddles 1.0 -> interpolate
+            frac = (1.0 - ra) / (rb - ra)
+            return float(a["coverage"] + frac * (b["coverage"] - a["coverage"]))
+    if rows and rows[-1]["ratio"] == 1.0:
+        return float(rows[-1]["coverage"])
+    return None
 
 
 OCCLUSION_BIN_EDGES = [-0.001, 0.01, 0.15, 0.35, 1.001]
@@ -492,24 +599,26 @@ def main() -> int:
     print("Running validation. Every number below is measured against a "
           "ground truth\nthe generator chose, not against a human annotation.\n")
 
-    print("[1/9] baseline accuracy ...")
+    print("[1/10] baseline accuracy ...")
     baseline = exp_baseline(seeds)
-    print("[2/9] packing density ...")
+    print("[2/10] packing density ...")
     density = exp_density(seeds)
-    print("[3/9] spatial resolution ...")
+    print("[3/10] spatial resolution ...")
     resolution = exp_resolution(seeds)
-    print("[4/9] electron dose ...")
+    print("[4/10] electron dose ...")
     noise = exp_noise(seeds)
-    print("[5/9] boundary criterion A/B (~40% coverage) ...")
+    print("[5/10] boundary criterion A/B (~40% coverage) ...")
     ref_off, ref_on = exp_refinement(seeds)
-    print("[6/9] boundary criterion A/B (~20% coverage) ...")
+    print("[6/10] boundary criterion A/B (~20% coverage) ...")
     ref_off_d20, ref_on_d20 = exp_refinement_density20(seeds)
-    print("[7/9] occlusion (hidden behind a neighbour, not frame-clipped) ...")
+    print("[7/10] occlusion (hidden behind a neighbour, not frame-clipped) ...")
     occlusion = exp_occlusion(seeds)
-    print("[8/9] boundary-detection step swap (split_touching=False) ...")
+    print("[8/10] boundary-detection step swap (split_touching=False) ...")
     no_split = exp_boundary_detector(seeds)
-    print("[9/9] boundary-detection step swap (external erosion splitter) ...")
+    print("[9/10] boundary-detection step swap (external erosion splitter) ...")
     erosion = exp_boundary_detector_erosion(seeds)
+    print("[10/10] splitter contact-splitting timing (erosion/watershed crossover) ...")
+    splitter_timing = exp_splitter_timing(seeds)
 
     pd.concat([
         baseline.assign(experiment="baseline"),
@@ -523,9 +632,12 @@ def main() -> int:
         no_split.assign(experiment="density_no_split"),
         erosion.assign(experiment="density_erosion_split"),
     ], ignore_index=True).to_csv(out / "validation_results.csv", index=False)
-    # Separate file: this experiment is per-*particle*, not per-image like
-    # every row above, so it does not share their column schema.
+    # Separate files: these two experiments are per-*particle*
+    # (occlusion) or keyed on wall-clock seconds rather than size/shape
+    # accuracy (splitter_timing), so neither shares the per-image accuracy
+    # schema every row above does.
     occlusion.to_csv(out / "occlusion_results.csv", index=False)
+    splitter_timing.to_csv(out / "splitter_timing_results.csv", index=False)
 
     line = "=" * 68
     print(f"\n{line}\nBASELINE (70 particles, ~40% coverage, ordinary dose)\n{line}")
@@ -638,9 +750,37 @@ def main() -> int:
         print(f"  {str(r['bin']):>18s} {int(r['n']):7d} {r['recall']*100:7.1f}% "
               f"{r['mape']:8.2f}% {r['bias']:+7.2f}% {r['circularity']:11.3f}")
 
+    print(f"\n{line}\nSPLITTER CONTACT-SPLITTING TIMING: erosion/watershed "
+          f"crossover (exp_density's own grid)\n{line}")
+    st_g = (splitter_timing.groupby("n_particles_cfg")
+            .agg(coverage=("coverage", "mean"),
+                 watershed_s=("watershed_seconds", "mean"),
+                 erosion_s=("erosion_seconds", "mean"))
+            .reset_index().sort_values("coverage"))
+    # Ratio of the per-density means, not the mean of each row's own ratio
+    # (which differ by Jensen's inequality) -- the same quantity
+    # find_crossover_coverage() interpolates between, so this table and the
+    # crossover line below describe the same numbers.
+    st_g["ratio"] = st_g["erosion_s"] / st_g["watershed_s"]
+    print(f"  {'particles':>9s} {'coverage':>9s} {'watershed (s)':>14s} "
+          f"{'erosion (s)':>12s} {'erosion/watershed':>18s}")
+    for _, r in st_g.iterrows():
+        print(f"  {int(r['n_particles_cfg']):9d} {r['coverage']*100:8.1f}% "
+              f"{r['watershed_s']:14.3f} {r['erosion_s']:12.3f} "
+              f"{r['ratio']:17.2f}x")
+    crossover = find_crossover_coverage(splitter_timing)
+    if crossover is not None:
+        print(f"  -> erosion/watershed contact-splitting crossover at "
+              f"~{crossover*100:.1f}% coverage (this grid's own canvas size; "
+              f"see 'Profiling the alternative splitter' in the README for "
+              f"the earlier 4-point bracket on a larger canvas).")
+    else:
+        print("  -> no crossover in this grid's coverage range (every point "
+              "falls on the same side).")
+
     make_figure(density, resolution, noise, baseline, out / "validation.png")
-    print(f"\nWrote {out/'validation_results.csv'}, {out/'occlusion_results.csv'} "
-          f"and {out/'validation.png'}")
+    print(f"\nWrote {out/'validation_results.csv'}, {out/'occlusion_results.csv'}, "
+          f"{out/'splitter_timing_results.csv'} and {out/'validation.png'}")
     return 0
 
 

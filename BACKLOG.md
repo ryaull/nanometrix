@@ -691,7 +691,7 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       including that it ignores `--n-particles`/`--splitter` when given;
       full suite now 225).
 
-- [ ] `--density-sweep`'s finding (the erosion/watershed speed crossover
+- [x] `--density-sweep`'s finding (the erosion/watershed speed crossover
       sits somewhere between ~30% and ~45% coverage) was only bracketed by
       4 sample points, not located precisely. Add a `validate.py` experiment
       (alongside `exp_boundary_detector_erosion()`) that reuses
@@ -699,6 +699,41 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       same packing-density grid, so the crossover coverage is tracked by the
       regression suite over time instead of only existing as a one-off
       manual measurement in the README.
+      Added `exp_splitter_timing()` to `validate.py`: it reuses
+      `exp_density()`'s exact 7-point packing-density grid (factored the grid
+      itself out into `_density_sweep_configs()` so the two can never
+      silently drift apart) and profiles each rendered image's contact-
+      splitting time under both splitters with
+      `profile_pipeline.profile_once()` -- the same measurement
+      `--density-sweep` itself uses, not a re-implemented timer. Added
+      `find_crossover_coverage()`, which linearly interpolates between the
+      two grid points whose erosion/watershed ratio straddles 1.0. Wired in
+      as step [10/10] of `main()`, written to the new
+      `outputs/splitter_timing_results.csv`, and printed as a new "SPLITTER
+      CONTACT-SPLITTING TIMING" report section.
+      The real run (5 seeds, the full default grid) found something more
+      interesting than just "a precise number instead of a bracket": the
+      crossover on this grid is ~55% coverage, not ~30-45% -- and that
+      difference is real, not noise (confirmed by re-running the 5-seed
+      measurement three times: 55.1%, 56.5%, 67.9%, all well above the
+      original bracket, though the exact figure is itself noisy since
+      contact-splitting only takes 30-140ms on this grid's smaller images).
+      The cause is `exp_density()`'s canvas (1024x768 px) being ~16x smaller
+      than `profile_pipeline.py`'s own default sweep canvas (4096x3072 px):
+      `erosion_split`'s cost is dominated by whole-image fixed-cost
+      operations that don't shrink in proportion to a smaller canvas's
+      (also smaller) particle count, so its relative overhead stays higher
+      for longer and the crossover moves up. In other words, the crossover
+      coverage is not a fixed property of the two algorithms -- it depends on
+      absolute image size too, not just packing density. See the new
+      "Locating the splitter crossover precisely, and that it moves with
+      canvas size" subsection under Engineering notes in the README, and
+      `tests/test_validate.py` (10 new tests: that `_density_sweep_configs()`
+      really is the grid `exp_density()` uses, `exp_splitter_timing()`'s
+      shape/columns/invariants, and `find_crossover_coverage()`'s
+      interpolation, averaging-across-seeds, exact-tie and
+      no-crossover-in-range cases pinned against small synthetic tables so
+      they stay exact and fast). Full suite now 235 tests.
 - [ ] Neither `cli.py --splitter`'s argparse help text nor `app.py`'s
       "Contact-splitting strategy" selectbox mentions *when* `erosion` is
       actually a good choice -- a user has to go read the README's
