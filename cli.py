@@ -46,11 +46,13 @@ IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
 # flag at all) is exactly the pre-existing behaviour, unchanged. "erosion"
 # selects nanometrix.contact_splitters.erosion_split, the independent
 # connected-components-plus-erosion splitter profile_pipeline.py's
-# `--splitter erosion`/`--compare-splitters` already measures as ~45% cheaper
-# and competitive on accuracy away from heavy packing density (see the
-# README's "Profiling the alternative splitter" section) -- until now only
-# reachable by writing Python or through that profiling script, not from a
-# real analysis run.
+# `--density-sweep` and validate.py's exp_splitter_timing() found is only a
+# genuine win in the moderate-to-high packing-density band (roughly 45-65%
+# coverage): slower than watershed below that, and -- despite still being
+# fastest of all -- behind it on recall above roughly 65% (see the README's
+# "Profiling the alternative splitter" section) -- until now only reachable
+# by writing Python or through that profiling script, not from a real
+# analysis run.
 SPLITTER_SPLIT_FN: dict[str, SplitFn | None] = {
     "watershed": None,
     "erosion": erosion_split,
@@ -348,11 +350,14 @@ def main(argv=None) -> int:
                          "'watershed' (default) is segmentation.py's own "
                          "built-in splitter; 'erosion' selects "
                          "nanometrix.contact_splitters.erosion_split, a "
-                         "simpler, ~45%% cheaper alternative that is "
-                         "competitive on accuracy away from heavy packing "
-                         "density (see the README's 'Profiling the "
-                         "alternative splitter' section) -- ignored when "
-                         "--no-split is given")
+                         "simpler alternative that is actually faster (and "
+                         "still competitive on recall) only in the "
+                         "moderate-to-high packing-density band, roughly "
+                         "45-65%% coverage -- slower than watershed on "
+                         "sparser images and behind it on recall above ~65%% "
+                         "(see the README's 'Profiling the alternative "
+                         "splitter' section) -- ignored when --no-split is "
+                         "given")
     ap.add_argument("--keep-border", action="store_true",
                     help="keep particles clipped by the frame (biases sizes low)")
     ap.add_argument("--refine", action="store_true",

@@ -111,11 +111,13 @@ with st.sidebar:
                  "likely particle centres from the distance transform and "
                  "grows each one out with a marker-controlled watershed. "
                  "'erosion' selects "
-                 "nanometrix.contact_splitters.erosion_split, a simpler, "
-                 "~45% cheaper alternative that is competitive on accuracy "
-                 "away from heavy packing density -- see 'Profiling the "
-                 "alternative splitter' under Engineering notes in the "
-                 "README.",
+                 "nanometrix.contact_splitters.erosion_split, a simpler "
+                 "alternative that is actually faster (and still "
+                 "competitive on recall) only in the moderate-to-high "
+                 "packing-density band, roughly 45-65% coverage -- slower "
+                 "than watershed on sparser images and behind it on recall "
+                 "above roughly 65% -- see 'Profiling the alternative "
+                 "splitter' under Engineering notes in the README.",
         )
         erosion_radius_frac = SegmentationParams.erosion_radius_frac
         if splitter == "erosion":

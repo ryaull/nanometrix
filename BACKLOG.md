@@ -734,13 +734,32 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       interpolation, averaging-across-seeds, exact-tie and
       no-crossover-in-range cases pinned against small synthetic tables so
       they stay exact and fast). Full suite now 235 tests.
-- [ ] Neither `cli.py --splitter`'s argparse help text nor `app.py`'s
+- [x] Neither `cli.py --splitter`'s argparse help text nor `app.py`'s
       "Contact-splitting strategy" selectbox mentions *when* `erosion` is
       actually a good choice -- a user has to go read the README's
       "Profiling the alternative splitter" section to learn it only wins in
       the ~45-65% coverage band. Add a one-line summary of that
       recommendation to both help strings (CLI `help=` text and the
       Streamlit selectbox's `help=` tooltip).
+      Both help strings previously repeated the original, now-corrected
+      claim that `erosion_split` is "~45% cheaper" and "competitive on
+      accuracy away from heavy packing density" -- exactly backwards per
+      the density-sweep finding checked off above (erosion is *slower* than
+      watershed at low density and only wins from roughly 45-65% coverage,
+      falling behind watershed on recall again above that). Rewrote
+      `cli.py --splitter`'s `help=` text, its preceding comment block
+      explaining `SPLITTER_SPLIT_FN`, and `app.py`'s "Contact-splitting
+      strategy" selectbox `help=` tooltip to all state the same corrected,
+      specific recommendation -- faster (and still recall-competitive) only
+      in the moderate-to-high, roughly 45-65% coverage band; slower than
+      watershed below it; behind it on recall above roughly 65% -- instead
+      of the stale, inverted one, so a user picking `--splitter`/the
+      selectbox sees the real recommendation without having to go find the
+      README section. No behavioural change (`argparse`'s choices,
+      defaults, and `SPLITTER_SPLIT_FN` are untouched), so no new tests were
+      needed; confirmed by re-running the full suite (235 passed) plus a
+      manual `cli.py --help` render to check the new help text still
+      formats cleanly.
 - [ ] `tests/test_profile_pipeline.py`'s new density-sweep tests check that
       `_profile_repeats()` returns a plausible mean coverage, but nothing
       pins that coverage actually increases monotonically with the
