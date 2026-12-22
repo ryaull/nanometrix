@@ -760,7 +760,7 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       needed; confirmed by re-running the full suite (235 passed) plus a
       manual `cli.py --help` render to check the new help text still
       formats cleanly.
-- [ ] `tests/test_profile_pipeline.py`'s new density-sweep tests check that
+- [x] `tests/test_profile_pipeline.py`'s new density-sweep tests check that
       `_profile_repeats()` returns a plausible mean coverage, but nothing
       pins that coverage actually increases monotonically with the
       `n_particles` values passed to `--density-sweep` -- a regression in
@@ -770,6 +770,41 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       test noticing. Add a regression test asserting monotonicity for a
       `--density-sweep`-style run across a small increasing `n_particles`
       list.
+      Added `test_profile_repeats_mean_coverage_increases_monotonically_with_n_particles`,
+      which calls `_profile_repeats(args, "watershed", n_particles=n)` directly
+      (the same function the existing n_particles-override tests already
+      exercise, and what `--density-sweep` itself calls once per requested
+      density) across `n_particles = [6, 15, 30, 50]` on a 320x240 canvas,
+      averaging 2 repeats per density, and asserts the returned mean
+      coverage strictly increases at every step. Fully deterministic
+      (fixed `seed=0`, no randomness in the test itself), so this is a
+      reproducible tripwire, not a statistical check. The `n_particles`
+      list and canvas size were chosen empirically, not guessed: swept
+      candidate lists and repeat counts directly against real `generate()`
+      output first, since this canvas's particles are large relative to its
+      area (median diameter 40nm at the default 0.5nm/px calibration is
+      80px, vs. a 320x240 frame) and coverage saturates -- and can even dip
+      slightly -- once `max_place_attempts` starts legitimately capping
+      placement at higher densities; several candidate lists (e.g. one
+      reaching `n_particles=150`) were measurably *not* monotonic for that
+      reason alone, which is the real effect this test must stay clear of
+      rather than mistake for a regression. The chosen list/repeat count
+      was checked for determinism at its exact seed and margin (smallest
+      step +0.059 mean coverage, well clear of per-run noise since both
+      runs being compared use identical seeds). Verified the test actually
+      catches a regression, not just that it passes today: monkeypatched
+      `generate()` to silently clamp `n_particles` to 12 regardless of what
+      was requested (simulating the exact failure mode this item describes
+      -- placement quietly capping below the requested count) and confirmed
+      the test's own mean-coverage sequence goes flat and fails as expected;
+      a first attempt at this check (lowering `SynthConfig.max_place_attempts`
+      to 1 alone) turned out *not* to trigger it at this canvas's density,
+      since most particles still placed on their first attempt, so the
+      clamped-`n_particles` simulation was used instead as a closer match to
+      the regression the item actually describes. Full suite passes (241
+      tests in this environment, which needed installing `streamlit` --
+      listed in `requirements.txt` but not preinstalled in today's container
+      -- for `test_app_smoke.py` to even collect; unrelated to this change).
 - [ ] Per-particle confidence by edge disagreement was tested and did not beat
       circularity/solidity (README, "Per-particle confidence"). Do not add it
       to the pipeline. The open question is whether any of these results hold

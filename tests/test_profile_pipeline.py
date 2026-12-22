@@ -256,6 +256,45 @@ def test_profile_repeats_defaults_to_args_n_particles_when_not_overridden():
     assert 0.0 <= mean_coverage <= 1.0
 
 
+def test_profile_repeats_mean_coverage_increases_monotonically_with_n_particles():
+    # BACKLOG.md: the existing n_particles-override tests above check that
+    # _profile_repeats() returns *a* plausible mean coverage, but nothing
+    # pins that coverage actually goes *up* as --density-sweep's n_particles
+    # values grow. A regression in SynthConfig's placement logic (e.g.
+    # max_place_attempts silently capping how many particles actually get
+    # placed well short of the requested count) could flatten real density
+    # differences between sweep points -- and no existing test would notice,
+    # since each n_particles value was only ever checked in isolation.
+    #
+    # Averages 2 repeats per density (the same mechanism --density-sweep
+    # itself uses) to damp per-seed placement noise, and uses a small,
+    # well-separated n_particles list -- picked low enough, on this canvas,
+    # to stay short of the point where max_place_attempts legitimately caps
+    # placement and coverage would plateau on its own (that plateau is a
+    # real effect of a small canvas running out of room, not the regression
+    # this test guards against; see "Locating the splitter crossover
+    # precisely, and that it moves with canvas size" in the README for the
+    # same canvas-size-dependent saturation showing up elsewhere). Fully
+    # deterministic (fixed seed, no randomness in the test itself), so this
+    # is not a flaky statistical check -- it pins one specific, reproducible
+    # regression tripwire.
+    args = _fake_args(repeats=2, seed=0)
+    n_particles_values = [6, 15, 30, 50]
+
+    mean_coverages = [
+        _profile_repeats(args, "watershed", n_particles=n)[3]
+        for n in n_particles_values
+    ]
+
+    assert all(
+        mean_coverages[i] < mean_coverages[i + 1]
+        for i in range(len(mean_coverages) - 1)
+    ), (
+        f"mean coverage did not increase monotonically with n_particles "
+        f"{n_particles_values}: got {mean_coverages}"
+    )
+
+
 def test_print_density_sweep_summary_reports_ratio_and_range(capsys):
     sweep_rows = [
         (100, 0.10, {"watershed": 1.0, "erosion": 0.5}),
