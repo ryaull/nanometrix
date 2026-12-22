@@ -94,7 +94,7 @@ class SynthResult:
     image: np.ndarray                      # uint8, (H, W)
     diameters_nm: np.ndarray               # true diameter of every placed particle
     centres_px: np.ndarray                 # (N, 2) as (row, col)
-    clipped: np.ndarray                    # bool, True where the frame cuts the particle
+    clipped: np.ndarray                    # bool, True where the frame or scale-bar plate cuts the particle
     occluded_frac: np.ndarray              # fraction of each particle's in-frame disc hidden by a nearer neighbour
     nm_per_px: float
     scale_bar_nm: float | None
@@ -335,7 +335,7 @@ def _draw_scale_bar(img_u8: np.ndarray, cfg: SynthConfig) -> tuple:
     length_nm = _choose_scale_length(cfg)
     length_px = length_nm / cfg.nm_per_px
     if not (8 <= length_px <= cfg.width * 0.6):
-        return img_u8, None, None
+        return img_u8, None, None, None
 
     pil = Image.fromarray(img_u8).convert("L")
     draw = ImageDraw.Draw(pil)
@@ -372,7 +372,7 @@ def _draw_scale_bar(img_u8: np.ndarray, cfg: SynthConfig) -> tuple:
     draw.text(((x0 + x1) / 2 - tw / 2, y0 - th - plate_pad * 1.3), label,
               fill=255, font=font)
 
-    return np.asarray(pil, dtype=np.uint8), length_nm, float(length_px)
+    return np.asarray(pil, dtype=np.uint8), length_nm, float(length_px), plate
 
 
 # --------------------------------------------------------------------------
@@ -485,11 +485,12 @@ def generate(cfg: SynthConfig | None = None, **overrides) -> SynthResult:
     img = np.clip(field_, 0.0, 1.0)
     img_u8 = (img * 255.0 + 0.5).astype(np.uint8)
 
-    bar_nm = bar_px = None
+    bar_nm = bar_px = plate = None
     if cfg.draw_scale_bar:
-        img_u8, bar_nm, bar_px = _draw_scale_bar(img_u8, cfg)
+        img_u8, bar_nm, bar_px, plate = _draw_scale_bar(img_u8, cfg)
 
-    # A particle is clipped when its disc crosses any frame boundary.
+    # A particle is clipped when its disc crosses any frame boundary, or runs
+    # under the scale-bar plate: either way part of it is not in the image.
     if len(centres):
         clipped = (
             (centres[:, 0] - radii_px < 0)
@@ -497,6 +498,11 @@ def generate(cfg: SynthConfig | None = None, **overrides) -> SynthResult:
             | (centres[:, 1] - radii_px < 0)
             | (centres[:, 1] + radii_px > cfg.width - 1)
         )
+        if plate is not None:
+            x0, y0, x1, y1 = plate
+            dy = centres[:, 0] - np.clip(centres[:, 0], y0, y1)
+            dx = centres[:, 1] - np.clip(centres[:, 1], x0, x1)
+            clipped |= np.hypot(dy, dx) < radii_px
     else:
         clipped = np.zeros(0, dtype=bool)
 

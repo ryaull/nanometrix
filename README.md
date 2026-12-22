@@ -118,23 +118,23 @@ mass-thickness contrast as *exponential* attenuation, I = I₀exp(−t/λ).
 | Metric | Result |
 |---|---|
 | Scale bar read correctly | 100% of images, 0.18% mean calibration error |
-| Detection recall | 99.0% |
-| Detection precision | 98.6% |
-| Per-particle size error | 1.60% (mean absolute) |
-| Population D50 error | 1.82% (mean absolute) |
-| True vs measured D50 | r = 0.9996 |
+| Detection recall | 98.7% |
+| Detection precision | 99.6% |
+| Per-particle size error | 1.47% (mean absolute) |
+| Population D50 error | 1.83% (mean absolute) |
+| True vs measured D50 | r = 0.9995 |
 
 **Packing density** — the dominant error source, and the reason the watershed
 stage exists:
 
 | Coverage | Recall | D50 error |
 |---|---|---|
-| 7% | 100% | +0.7% |
-| 28% | 98.2% | −0.0% |
-| 44% | 99.2% | −0.3% |
-| 60% | 97.6% | −1.1% |
-| 68% | 88.8% | −2.2% |
-| 71% | 86.5% | −1.1% |
+| 7% | 100% | +1.2% |
+| 28% | 99.3% | +0.8% |
+| 44% | 97.9% | +0.1% |
+| 60% | 96.9% | −1.2% |
+| 68% | 89.7% | −1.9% |
+| 71% | 87.9% | −1.7% |
 
 Accuracy holds to about 60% coverage. Beyond that, watershed still cuts into
 some touching particles at their contact necks, and recall falls as more
@@ -154,22 +154,22 @@ reported as one merged blob rather than being separated:
 
 | Coverage | Recall (watershed / no split) | Size error (watershed / no split) | Circularity (watershed / no split) |
 |---|---|---|---|
-| 7% | 100.0% / 88.9% | 1.65% / 1.84% | 0.957 / 0.920 |
+| 7% | 100.0% / 88.9% | 1.55% / 1.75% | 0.960 / 0.936 |
 | 15% | 100.0% / 93.5% | 1.36% / 1.50% | 0.950 / 0.948 |
-| 28% | 98.2% / 92.4% | 1.22% / 1.28% | 0.949 / 0.938 |
-| 44% | 99.2% / 79.7% | 0.72% / 1.68% | 0.946 / 0.911 |
-| 60% | 97.6% / 53.7% | 0.94% / 2.51% | 0.935 / 0.854 |
-| 68% | 88.8% / 31.1% | 1.80% / 2.83% | 0.891 / 0.824 |
-| 71% | 86.5% / 24.2% | 2.06% / 3.18% | 0.880 / 0.814 |
+| 28% | 99.3% / 93.1% | 1.01% / 1.04% | 0.961 / 0.947 |
+| 44% | 97.9% / 78.5% | 0.56% / 1.50% | 0.950 / 0.915 |
+| 60% | 96.9% / 53.0% | 0.79% / 2.46% | 0.940 / 0.859 |
+| 68% | 89.7% / 31.5% | 1.79% / 2.86% | 0.896 / 0.833 |
+| 71% | 87.9% / 24.5% | 2.06% / 3.19% | 0.881 / 0.821 |
 
 Even at low density the two aren't identical — a pair that merely touches,
 left unsplit, occasionally fails the minimum-solidity shape filter and is
 rejected rather than mis-measured, which is why "no split" already trails by
 a few points of recall at 7% coverage, where almost nothing is actually
 touching. The real story is how fast that gap widens with density: recall
-for "no split" collapses from 88.9% to 24.2% as coverage rises from 7% to
-71%, while watershed alone only falls to 86.5% over the same range. Size
-error, by contrast, barely moves for "no split" (1.84% → 3.18%) — not because
+for "no split" collapses from 88.9% to 24.5% as coverage rises from 7% to
+71%, while watershed alone only falls to 87.9% over the same range. Size
+error, by contrast, barely moves for "no split" (1.75% → 3.19%) — not because
 fused clusters are sized well, but because most of them are rejected outright
 by the solidity/area filters rather than measured as one oversized particle,
 so they never reach the size-error column at all. `SegmentationParams` is
@@ -189,19 +189,19 @@ connected-components-plus-erosion splitter whose code lives entirely outside
 
 | Coverage | Recall (watershed / erosion) | Size error (watershed / erosion) | Circularity (watershed / erosion) |
 |---|---|---|---|
-| 7% | 100.0% / 100.0% | 1.65% / 1.65% | 0.957 / 0.914 |
-| 28% | 98.2% / 95.8% | 1.22% / 1.14% | 0.949 / 0.959 |
-| 44% | 99.2% / 92.5% | 0.72% / 0.81% | 0.946 / 0.915 |
-| 60% | 97.6% / 89.4% | 0.94% / 1.07% | 0.935 / 0.883 |
-| 68% | 88.8% / 63.4% | 1.80% / 1.85% | 0.891 / 0.821 |
-| 71% | 86.5% / 64.0% | 2.06% / 1.88% | 0.880 / 0.838 |
+| 7% | 100.0% / 100.0% | 1.55% / 1.55% | 0.960 / 0.918 |
+| 28% | 99.3% / 97.4% | 1.01% / 0.99% | 0.961 / 0.961 |
+| 44% | 97.9% / 91.6% | 0.56% / 0.77% | 0.950 / 0.916 |
+| 60% | 96.9% / 88.7% | 0.79% / 0.96% | 0.940 / 0.887 |
+| 68% | 89.7% / 62.9% | 1.79% / 1.84% | 0.896 / 0.825 |
+| 71% | 87.9% / 65.1% | 2.06% / 1.84% | 0.881 / 0.841 |
 
 Erosion-based splitting actually tracks watershed closely up to moderate
 density — at 7% coverage it matches watershed's recall exactly, and size
 error stays within a few tenths of a percent through 60% coverage — then
 falls off faster once particles are packed tightly enough that the erosion
-step can no longer tell two touching cores apart (recall 63.4% vs
-watershed's 88.8% at 71% coverage). That crossover is the real content of
+step can no longer tell two touching cores apart (recall 62.9% vs
+watershed's 89.7% at 68% coverage). That crossover is the real content of
 "a simpler boundary detector": cheap and genuinely competitive away from
 heavy packing, worse than watershed exactly where splitting is hardest. It
 is also literally cheaper to run: profiled on a large image, erosion's own
@@ -215,12 +215,12 @@ notes, and `exp_boundary_detector_erosion()` in `validate.py`.
 
 | Diameter (px) | Size error |
 |---|---|
-| 13 | 16.9% |
+| 13 | 17.0% |
 | 20 | 11.0% |
-| 30 | 6.7% |
+| 30 | 6.5% |
 | 45 | 3.5% |
-| 70 | 1.1% |
-| 100 | 1.0% |
+| 70 | 1.0% |
+| 100 | 0.6% |
 
 **Image particles at ≥45 px across for better than 5% accuracy**; below about
 20 px, blur comparable to the particle itself inflates every diameter.
@@ -231,8 +231,8 @@ collapses at 8, so low-dose imaging of beam-sensitive samples is viable.
 **Boundary criterion** — two methods were implemented and compared rather than
 assumed. Re-cutting each particle at its own half-maximum intensity is the
 textbook convention for a blurred edge, but measured against ground truth it
-*lost* to a global Otsu threshold (1.85% vs 1.37% size error; circularity
-0.886 vs 0.944). The reason is specific: the half-max rule assumes a
+*lost* to a global Otsu threshold (1.73% vs 1.21% size error; circularity
+0.888 vs 0.946). The reason is specific: the half-max rule assumes a
 flat-topped intensity profile, but an SEM particle's brightest pixels are its
 rim, not its centre, so the "interior level" the rule needs is systematically
 wrong. It remains available via `--refine`, defaulted off.
@@ -243,10 +243,10 @@ measured at:
 
 | Coverage | Method | Size error | Bias | D50 error | Circularity |
 |---|---|---|---|---|---|
-| ~39% | Global Otsu | 1.37% | −0.91% | 0.81% | 0.944 |
-| ~39% | Half-maximum | 1.85% | −1.59% | 1.79% | 0.886 |
-| ~20% | Global Otsu | 1.17% | +0.00% | 0.78% | 0.925 |
-| ~20% | Half-maximum | 1.77% | −1.60% | 1.88% | 0.883 |
+| ~39% | Global Otsu | 1.21% | −0.73% | 0.70% | 0.946 |
+| ~39% | Half-maximum | 1.73% | −1.45% | 1.66% | 0.888 |
+| ~20% | Global Otsu | 0.99% | +0.22% | 0.94% | 0.934 |
+| ~20% | Half-maximum | 1.65% | −1.47% | 1.90% | 0.893 |
 
 Otsu wins on size error and circularity at both densities, by a similar
 margin. That's consistent with the stated mechanism: the rim-brightest
@@ -266,12 +266,12 @@ hid (`SynthResult.occluded_frac`), not merely whether it touched one:
 
 | Hidden by a neighbour | n (true particles) | Recall | Size error | Bias | Circularity |
 |---|---|---|---|---|---|
-| None (<1%) | 780 | 89.7% | 1.79% | −0.4% | 0.949 |
-| Light (1–15%) | 39 | 74.4% | 7.74% | −3.4% | 0.867 |
-| Moderate (15–35%) | 86 | 80.2% | 12.56% | +1.9% | 0.823 |
+| None (<1%) | 760 | 90.4% | 1.73% | −0.3% | 0.950 |
+| Light (1–15%) | 38 | 76.3% | 7.74% | −3.4% | 0.867 |
+| Moderate (15–35%) | 83 | 80.7% | 12.39% | +2.0% | 0.827 |
 | Heavy (>35%) | 40 | 82.5% | 12.28% | +5.9% | 0.787 |
 
-Even light occlusion is costly: size error roughly quadruples (1.8% → 7.7%)
+Even light occlusion is costly: size error roughly quadruples (1.7% → 7.7%)
 and circularity drops from 0.95 to 0.87 the moment a neighbour hides any real
 share of a particle, because the watershed cut that separates the pair runs
 through the *visible* boundary between them rather than either particle's
@@ -279,7 +279,7 @@ true outline. Bias also changes sign as hiding deepens — slightly negative
 when only a sliver is hidden (the shared watershed cut shaves a little off
 both particles), slightly positive once hiding is heavy (the surviving
 detection has pulled in part of the neighbour's silhouette along with its
-own). Recall drops by 10–15 points across all three occluded bands and does
+own). Recall drops by 8–14 points across all three occluded bands and does
 not fall further as occlusion deepens, consistent with occlusion mainly
 degrading the *shape* of a still-detected blob rather than hiding particles
 from detection outright. **Practical takeaway**: if your sample is a thick,
@@ -291,6 +291,36 @@ for packing density. See `exp_occlusion()` in `validate.py` and
 `outputs/occlusion_results.csv` for the per-particle data behind this table.
 
 ![validation](outputs/validation.png)
+
+**Per-particle confidence: a negative result, and the bug it exposed** — on a
+real micrograph the true size is unknown, so a warning that needs no ground
+truth would be useful. The idea tested: measure every particle with both the
+Otsu and the half-maximum edge, and distrust the ones where they disagree.
+It does not earn its place. On 15,070 held-out simulated particles (455 bad:
+no matching real particle, or more than 10% off):
+
+| Score | AUROC | Bad caught when flagging the worst 5% |
+|---|---|---|
+| Edge disagreement (new) | 0.677 | 34% |
+| Circularity (already computed) | 0.894 | 36% |
+| Circularity + solidity | 0.885 | 57% |
+| Circularity + solidity + disagreement | 0.904 | 60% |
+
+Shape descriptors the tool already reports do far better alone. Adding
+disagreement raises AUROC by 0.018 (95% interval 0.005 to 0.034), but the
+extra bad particles caught at 5% flagged are within noise. It fails where it
+is most needed: when one particle hides part of another, both edge methods
+follow the same wrong outline and agree with each other.
+
+The same experiment exposed a real bug. Particles partly covered by the
+scale-bar plate were being measured as if whole. They are now discarded, like
+particles cut by the frame (`SegmentationParams.exclude_overlay_contact`). On
+the same 300 images this cut bad measurements from 341 to 134 in the eight
+non-overlapping conditions, and from 353 to 305 in the two overlapping ones.
+The tables above include the fix; dated figures under Engineering notes
+predate it. Reproduce with `python experiments/edge_disagreement.py` (needs
+scikit-learn). All of this is simulated data; none of it has been checked on
+real micrographs.
 
 ## Repository layout
 
@@ -307,6 +337,7 @@ nanometrix/
 cli.py              batch command line
 app.py              Streamlit web interface
 validate.py         the ground-truth experiments above
+experiments/        one-off studies, including the per-particle confidence test
 profile_pipeline.py per-stage timing breakdown of analyze() on a large image
 samples/            synthetic micrographs + ground_truth.json
 .github/workflows/  CI: runs the pytest suite on push/PR (tests.yml)
@@ -1206,7 +1237,7 @@ python cli.py samples/ --splitter erosion --workers 4   # faster batch run
 Verified end-to-end against a real bundled sample, not a mocked result:
 `samples/sem_dense_40nm.png` is dense enough that the two splitters
 genuinely disagree, deterministically, through the full CLI/`analyze()`
-pipeline -- `--splitter watershed` measures 75 particles, `--splitter
+pipeline -- `--splitter watershed` measures 74 particles, `--splitter
 erosion` measures 73. As "Boundary-detection step swap" and "Profiling the
 alternative splitter"'s `--density-sweep` measurement above found,
 `erosion_split` is a live option in the moderate-to-high density band
@@ -1233,7 +1264,7 @@ flag, whenever "Separate touching particles" is unchecked. Verified against
 the same bundled `samples/sem_dense_40nm.png` and the same real counts as
 `--splitter`, through the actual Streamlit script (`streamlit.testing.v1
 .AppTest`), not a mocked pipeline: the dropdown defaults to `watershed` and
-measures 75 particles; switching it to `erosion` measures 73. See
+measures 74 particles; switching it to `erosion` measures 70. See
 `tests/test_app_smoke.py`.
 
 ## Possible extensions

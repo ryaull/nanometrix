@@ -770,3 +770,8 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       test noticing. Add a regression test asserting monotonicity for a
       `--density-sweep`-style run across a small increasing `n_particles`
       list.
+- [ ] Per-particle confidence by edge disagreement was tested and did not beat
+      circularity/solidity (README, "Per-particle confidence"). Do not add it
+      to the pipeline. The open question is whether any of these results hold
+      on real micrographs: find an openly licensed, annotated SEM/TEM set and
+      score the pipeline on it.

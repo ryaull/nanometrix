@@ -45,8 +45,8 @@ SAMPLE_IMAGES = sorted(SAMPLES_DIR.glob("*.png"))
 # reason) -- confirmed end-to-end through the real CLI/analyze() pipeline
 # (not a bare segment() call, which sees a different count: analyze() also
 # masks out the scale bar via calibration's overlay_mask before segmenting):
-# --splitter watershed (the default) keeps 75 particles, --splitter erosion
-# keeps 73, deterministically, on this image.
+# --splitter watershed (the default) keeps 74 particles, --splitter erosion
+# keeps 70, deterministically, on this image.
 DENSE_SAMPLE = SAMPLES_DIR / "sem_dense_40nm.png"
 
 
@@ -120,8 +120,8 @@ def test_splitter_erosion_changes_real_particle_count_on_dense_sample(tmp_path):
 
     watershed_n = pd.read_csv(watershed_summary)["n_particles"].iloc[0]
     erosion_n = pd.read_csv(erosion_summary)["n_particles"].iloc[0]
-    assert watershed_n == 75
-    assert erosion_n == 73
+    assert watershed_n == 74
+    assert erosion_n == 70
     assert watershed_n != erosion_n
 
 

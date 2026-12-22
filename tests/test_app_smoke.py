@@ -30,8 +30,8 @@ SAMPLE_IMAGES = sorted(SAMPLES_DIR.glob("*.png"))
 # Dense enough that the watershed and erosion contact-splitters genuinely
 # disagree, deterministically -- the same image tests/test_cli_splitter.py
 # uses to prove cli.py's --splitter flag reaches segment(): --splitter
-# watershed (default) keeps 75 particles through the full analyze()
-# pipeline, --splitter erosion keeps 73.
+# watershed (default) keeps 74 particles through the full analyze()
+# pipeline, --splitter erosion keeps 70.
 DENSE_SAMPLE = SAMPLES_DIR / "sem_dense_40nm.png"
 
 
@@ -242,7 +242,7 @@ def test_splitter_choice_actually_changes_the_result():
     `analyze()` through `SegmentationParams(split_fn=...)` in `app.py`,
     the same way test_advanced_min_solidity_slider_actually_changes_the_result
     proves that slider's wiring. Uses the same dense bundled sample and the
-    same expected particle counts (75 vs. 73) that
+    same expected particle counts (74 vs. 70) that
     tests/test_cli_splitter.py's
     test_splitter_erosion_changes_real_particle_count_on_dense_sample
     already pins for cli.py's --splitter flag against the identical
@@ -269,8 +269,8 @@ def test_splitter_choice_actually_changes_the_result():
     assert not at_erosion.exception, at_erosion.exception
     n_erosion = _particle_count(at_erosion)
 
-    assert n_watershed == 75
-    assert n_erosion == 73
+    assert n_watershed == 74
+    assert n_erosion == 70
     assert n_watershed != n_erosion
 
 

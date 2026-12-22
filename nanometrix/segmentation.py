@@ -36,7 +36,8 @@ Pipeline, and the reason for each stage
    itself; measuring it reports a too-small diameter and, because large
    particles are likelier to touch an edge, biases the whole distribution
    downward. Standard stereological practice is to discard them, and that is
-   what we do.
+   what we do. The burnt-in scale-bar plate is a second frame edge: a
+   particle it partly covers is just as truncated, so it is discarded too.
 """
 
 from __future__ import annotations
@@ -113,6 +114,10 @@ class SegmentationParams:
     max_area_frac: float = 0.25       # above this, it is an artefact or a clump
     min_solidity: float = 0.80        # rejects unsplit clumps and debris
     exclude_border: bool = True
+    # Also discard particles cut by the masked scale-bar plate. The plate
+    # hides part of them exactly as the frame edge does, so what is left is
+    # measured too small (or, for a sliver, is not a particle at all).
+    exclude_overlay_contact: bool = True
 
 
 @dataclass
@@ -122,7 +127,7 @@ class SegmentationResult:
     polarity: str
     n_raw: int                        # regions before rejection filters
     n_kept: int
-    n_border_removed: int
+    n_border_removed: int             # cut by the frame or the scale-bar plate
     n_shape_rejected: int
     estimated_radius_px: float
     # label (in `labels`, post-remap) -> solidity, for every kept particle.
@@ -347,6 +352,15 @@ def segment(
     solidity_by_raw_label: dict[int, float] = {}
     feret_max_px_by_raw_label: dict[int, float] = {}
 
+    # Labels within a few pixels of the masked plate (the margin absorbs the
+    # pixels the morphological opening nibbles off a freshly cut edge).
+    touches_overlay = np.zeros(labels.max() + 1, dtype=bool)
+    if p.exclude_overlay_contact and not valid.all():
+        margin = 2 * (p.open_radius + 1) + 1
+        near = cv2.dilate((~valid).astype(np.uint8),
+                          np.ones((margin, margin), np.uint8)).astype(bool)
+        touches_overlay[np.unique(labels[near])] = True
+
     for reg in regionprops(labels):
         if reg.area < p.min_area_px or reg.area > max_area:
             n_shape += 1
@@ -356,6 +370,9 @@ def segment(
             if minr <= 0 or minc <= 0 or maxr >= h or maxc >= w:
                 n_border += 1
                 continue
+        if touches_overlay[reg.label]:
+            n_border += 1
+            continue
         solidity = float(reg.solidity)
         if solidity < p.min_solidity:
             n_shape += 1
