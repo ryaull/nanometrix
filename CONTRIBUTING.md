@@ -131,6 +131,34 @@ This generates a synthetic micrograph, analyses it, and writes a report —
 useful smoke-test coverage for anything touching `segmentation.py`,
 `metrics.py`, or `pipeline.py` beyond what the unit tests exercise.
 
+## 7. Scoring against a real annotated dataset
+
+`validate.py` only ever grades the pipeline against synthetic ground truth
+(see its own docstring for why). `score_external.py` is the separate harness
+for a real, externally supplied, human-annotated dataset — see the README's
+"Real-micrograph scoring harness" section under Validation for the candidate
+datasets found, which one is recommended, and the exact input format it
+expects (one ground-truth instance-label image per micrograph: background
+0, each particle a distinct positive integer, matching
+`AnalysisResult.labels`'s own representation).
+
+```bash
+python score_external.py --self-test                     # sanity-checks the scoring code itself
+python score_external.py --images-dir DIR --labels-dir DIR --summary scores.csv
+```
+
+Getting the actual images and ground truth onto disk is a manual step in
+most development environments: these datasets are hosted on research-data
+repositories (Dryad, Zenodo, PSDI/STFC), not GitHub or a package registry, so
+some sandboxed CI/agent environments with restricted outbound network access
+cannot download them directly (this was confirmed directly, not assumed, in
+the environment this harness was built in — see BACKLOG.md). If a real
+dataset's annotations aren't already one label image per micrograph (a COCO
+instance-segmentation JSON, or one binary mask file per particle, are both
+common instead), write a small adapter script that converts them into that
+form before pointing `--labels-dir` at it; that conversion is dataset-
+specific and intentionally isn't guessed at in `score_external.py` itself.
+
 ## Common setup problems
 
 - **`ImportError: nanometrix needs OpenCV (cv2), but it failed to import: ...

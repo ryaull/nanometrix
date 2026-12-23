@@ -322,6 +322,53 @@ predate it. Reproduce with `python experiments/edge_disagreement.py` (needs
 scikit-learn). All of this is simulated data; none of it has been checked on
 real micrographs.
 
+### Real-micrograph scoring harness
+
+The question above -- do any of these simulated results hold on a real
+micrograph -- needs a real, human-annotated dataset, and several openly
+licensed candidates with per-particle ground truth exist:
+
+| Dataset | Modality | Ground truth | License | Reachable from this sandbox? |
+|---|---|---|---|---|
+| [PSDI gold-nanoparticle TEM set](https://data-collections.psdi.ac.uk/records/sgvf0-j3g53) | TEM | COCO instance segmentation + binary masks; validation split is real experimental TEM, not synthetic | CC BY 4.0 | No |
+| [Zenodo TiO₂ agglomerate set](https://zenodo.org/records/4563942) | EM | Segmentation masks, occlusion-aware | CC BY-NC-ND 4.0 | No |
+| [Dryad HRTEM nanoparticle set](https://datadryad.org/dataset/doi:10.7941/D1SP93) | HRTEM | Per-pixel segmentation maps | Dryad terms; requires a login to download | No |
+
+"Not reachable" is a measured fact, not an assumption: this environment's
+outbound network only reaches GitHub and the standard package registries
+(see CONTRIBUTING.md); a direct request to the PSDI host above was made and
+failed with the sandbox's own network-policy rejection. The PSDI dataset is
+the recommended target once someone has the access to fetch it -- real
+experimental images, permissive license, machine-readable ground truth
+(COCO JSON and binary masks both) -- not a synthetic stand-in like the other
+two. (The "Possible extensions" section used to point at the NFFA-EUROPE SEM
+dataset for this instead; that dataset turned out to be image-level
+classification labels only -- "contains particles" vs. not -- with no
+per-particle masks or sizes, so it cannot actually answer this question and
+is no longer recommended for it.)
+
+`score_external.py` is the harness this leads to: it runs `analyze()` on a
+real image, matches the resulting `AnalysisResult.labels` against a
+ground-truth instance-label image by mask IoU (greedy, highest-IoU-first,
+each side used once -- the same matching discipline `validate.py`'s
+`match_particles` already uses, just on mask overlap instead of centroid
+distance), and reports detection precision/recall/F1 at a chosen IoU bar
+plus, for matched particles, mean size error and circularity difference
+against the human-drawn boundary. It expects one ground-truth *instance-
+label* image per micrograph (background 0, each particle a distinct integer)
+rather than any one published dataset's native format (per-instance binary
+masks, a COCO JSON, ...), since that format is exactly what
+`AnalysisResult.labels` already uses internally and needs no new ground-truth
+code path; turning a specific real dataset's own annotations into that form
+is a small, dataset-specific adapter script, deliberately left for whoever
+has the data in hand rather than guessed at here. `python score_external.py
+--self-test` proves the IoU-matching and scoring arithmetic are correct
+against this project's own synthetic generator as a stand-in fixture -- this
+is an engineering self-check, not a real-accuracy result, and the script
+says so in its own output. See `tests/test_score_external.py` for the full
+test coverage (hand-built label arrays with known, exact IoU values, plus the
+synthetic stand-in).
+
 ## Repository layout
 
 ```
@@ -337,6 +384,7 @@ nanometrix/
 cli.py              batch command line
 app.py              Streamlit web interface
 validate.py         the ground-truth experiments above
+score_external.py   scores analyze() against a real, externally supplied annotated dataset
 experiments/        one-off studies, including the per-particle confidence test
 profile_pipeline.py per-stage timing breakdown of analyze() on a large image
 samples/            synthetic micrographs + ground_truth.json
@@ -1279,6 +1327,10 @@ now, a genuinely independent classical splitter
 `SegmentationParams.split_fn` — see "External boundary-detection seam" under
 Engineering notes) that doesn't live inside `segmentation.py` at all. A
 learned segmenter would plug into that same `split_fn` seam. Other
-directions: 3D size from tilt series,
-automatic aggregate classification, and validation against the public
-NFFA-EUROPE SEM dataset (~21,000 annotated nanoscience micrographs).
+directions: 3D size from tilt series, automatic aggregate classification, and
+running `score_external.py` (see "Real-micrograph scoring harness" under
+Validation) against the PSDI gold-nanoparticle TEM dataset once someone has
+network access to fetch it. The public NFFA-EUROPE SEM dataset (~21,000
+micrographs) was considered for this too, but its annotations are image-level
+category labels only ("Particles" vs. "Nanowires" vs. ...), not per-particle
+masks or sizes, so it cannot actually validate sizing or shape accuracy.
