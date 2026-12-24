@@ -41,31 +41,42 @@ Expected input format
                      `measure_particles()` machinery it reuses, need no new
                      ground-truth code path, not because any specific
                      published dataset ships labels this way. A real
-                     dataset's own format (per-instance binary masks, a
-                     COCO-style instance-segmentation JSON, ...) needs a
+                     dataset whose own format already *is* one label image
+                     per micrograph (per-instance binary masks, say) needs a
                      small, dataset-specific adapter script to turn it into
-                     one label image per micrograph before this tool can use
-                     it; that adapter is intentionally not included here,
-                     since it cannot be verified against data this
+                     this form; that adapter is intentionally not included
+                     here, since it cannot be verified against data this
                      environment cannot download.
+--coco-json FILE   : alternative to pre-existing label images: a COCO
+                     instance-segmentation JSON (the format the recommended
+                     PSDI gold-nanoparticle dataset ships its validation
+                     split in -- see the README's "Real-micrograph scoring
+                     harness" section). Converted into one instance-label
+                     image per `images["file_name"]` stem, written into
+                     --labels-dir (created if missing), before scoring --
+                     see `coco_to_label_image()` below for exactly which
+                     segmentation encodings this covers.
 
 Usage
 -----
     python score_external.py --images-dir DATA/images --labels-dir DATA/labels
     python score_external.py --images-dir ... --labels-dir ... \\
         --iou-threshold 0.75 --nm-per-px 0.12 --summary real_scores.csv
+    python score_external.py --images-dir DATA/images --coco-json DATA/ann.json \\
+        --labels-dir DATA/converted_labels   # COCO-annotated dataset, converted first
     python score_external.py --self-test   # runs the synthetic stand-in check
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from PIL import Image
+from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -104,6 +115,134 @@ def load_label_image(path: Path) -> np.ndarray:
             ids[is_zero] = bg_colour_idx
         return ids
     return arr.astype(np.int32)
+
+
+def _polygon_to_mask(polygon: list[float], height: int, width: int) -> np.ndarray:
+    """Rasterize one COCO polygon (a flat `[x0, y0, x1, y1, ...]` coordinate
+    list) into a boolean mask, filling the interior and its own boundary."""
+    points = list(zip(polygon[0::2], polygon[1::2]))
+    canvas = Image.new("L", (width, height), 0)
+    ImageDraw.Draw(canvas).polygon(points, outline=1, fill=1)
+    return np.array(canvas, dtype=bool)
+
+
+def _uncompressed_rle_to_mask(counts: list[int], height: int, width: int) -> np.ndarray:
+    """Decode COCO's *uncompressed* RLE (`counts` as a plain list of ints) --
+    alternating background/foreground run lengths, column-major -- into a
+    boolean (height, width) mask.
+
+    Column-major (COCO/Fortran order, first axis fastest) because that is the
+    order the format's own run lengths are counted in: a 1-D array of length
+    height*width where index `k = col * height + row`. Reshaping that to
+    (width, height) and transposing recovers the (row, col) mask directly.
+    """
+    flat = np.zeros(height * width, dtype=bool)
+    pos = 0
+    value = False
+    for run in counts:
+        if value:
+            flat[pos:pos + run] = True
+        pos += run
+        value = not value
+    return flat.reshape((width, height)).T
+
+
+def segmentation_to_mask(segmentation, height: int, width: int) -> np.ndarray:
+    """Turn one COCO annotation's `segmentation` field into a boolean mask.
+
+    Supports the two shapes that need no extra dependency: polygons (a list
+    of flat `[x, y, ...]` coordinate lists -- several polygons means several
+    disjoint or occluded parts of one instance, unioned together -- what
+    every manual annotation tool behind the real datasets in BACKLOG.md's
+    "Real-micrograph scoring harness" produces) and uncompressed RLE (a dict
+    with `counts` as a list of ints). COCO's *compressed* RLE (`counts` as a
+    string) is `pycocotools`' own custom binary codec, which is not a
+    dependency of this project (see requirements.txt) -- this raises with
+    that explanation instead of guessing at a hand-rolled decoder that
+    cannot be checked against real data this environment cannot download.
+    """
+    if isinstance(segmentation, list):
+        mask = np.zeros((height, width), dtype=bool)
+        for polygon in segmentation:
+            mask |= _polygon_to_mask(polygon, height, width)
+        return mask
+    if isinstance(segmentation, dict):
+        counts = segmentation.get("counts")
+        if isinstance(counts, str):
+            raise NotImplementedError(
+                "compressed COCO RLE segmentation ('counts' given as a "
+                "string) needs pycocotools to decode, which is not installed "
+                "(not a dependency of this project); install pycocotools "
+                "and decode with it, or re-export this dataset's masks as "
+                "polygons or uncompressed RLE (counts as a list of ints)"
+            )
+        if isinstance(counts, list):
+            size = segmentation.get("size", [height, width])
+            return _uncompressed_rle_to_mask(counts, size[0], size[1])
+    raise ValueError(f"unrecognised COCO segmentation format: {segmentation!r}")
+
+
+def coco_to_label_image(
+    coco: dict, image_id: int, include_crowd: bool = False,
+) -> np.ndarray:
+    """Build one ground-truth instance-label image for `image_id` from an
+    already-parsed COCO instance-segmentation dict (`json.load`ed from the
+    dataset's own annotation file).
+
+    Background is 0; each of this image's annotations becomes one distinct
+    positive integer id, assigned in the order it appears in
+    `coco["annotations"]` -- exactly the representation `score_external.py`
+    already expects (`load_label_image`, `score_pair`), so a COCO-annotated
+    dataset needs no further one-off adapter script. `iscrowd` annotations
+    are skipped by default -- a COCO "crowd" region is explicitly not one
+    countable instance, and this project's ground truth is per-particle --
+    pass `include_crowd=True` to include them anyway. Where two annotations'
+    masks overlap, the later one (by file order) wins on the shared pixels;
+    COCO instance masks are expected not to overlap in practice, so this only
+    matters for a noisy dataset or one scored with `include_crowd=True`.
+    """
+    image_info = next(
+        (img for img in coco["images"] if img["id"] == image_id), None,
+    )
+    if image_info is None:
+        raise ValueError(f"image_id {image_id} not found in coco['images']")
+    height, width = image_info["height"], image_info["width"]
+
+    label_image = np.zeros((height, width), dtype=np.int32)
+    next_id = 1
+    for ann in coco.get("annotations", []):
+        if ann["image_id"] != image_id:
+            continue
+        if ann.get("iscrowd", 0) and not include_crowd:
+            continue
+        mask = segmentation_to_mask(ann["segmentation"], height, width)
+        label_image[mask] = next_id
+        next_id += 1
+    return label_image
+
+
+def convert_coco_dataset(
+    coco_json: Path, output_dir: Path, include_crowd: bool = False,
+) -> list[Path]:
+    """Convert every image in a COCO instance-segmentation JSON file into one
+    instance-label TIFF in `output_dir`, named after that image's own
+    `file_name` stem -- so `score_external.py --images-dir ... --labels-dir
+    output_dir` can pair them up the normal way via `_find_pairs`. This is
+    the one-off adapter step BACKLOG.md asked for, made generic to any
+    COCO-annotated dataset (within `segmentation_to_mask`'s documented
+    limits) instead of written once per dataset.
+    """
+    coco = json.loads(Path(coco_json).read_text())
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    written = []
+    for image_info in coco["images"]:
+        label_image = coco_to_label_image(coco, image_info["id"], include_crowd)
+        stem = Path(image_info["file_name"]).stem
+        out_path = output_dir / f"{stem}.tiff"
+        Image.fromarray(label_image, mode="I").save(out_path)
+        written.append(out_path)
+    return written
 
 
 def mask_iou_pairs(
@@ -294,7 +433,17 @@ def main(argv=None) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--images-dir", type=Path, default=None)
-    ap.add_argument("--labels-dir", type=Path, default=None)
+    ap.add_argument("--labels-dir", type=Path, default=None,
+                     help="directory of ground-truth instance-label images "
+                          "(one per micrograph); with --coco-json, used as "
+                          "the output directory for the converted labels "
+                          "instead of a pre-existing input")
+    ap.add_argument("--coco-json", type=Path, default=None,
+                     help="COCO instance-segmentation JSON to convert into "
+                          "--labels-dir before scoring (see module docstring)")
+    ap.add_argument("--include-crowd", action="store_true",
+                     help="with --coco-json, also convert 'iscrowd' "
+                          "annotations instead of skipping them")
     ap.add_argument("--iou-threshold", type=float, default=0.5,
                      help="minimum mask IoU to count as a matched detection "
                           "(default 0.5, the usual instance-segmentation bar)")
@@ -314,6 +463,13 @@ def main(argv=None) -> int:
     if not args.images_dir or not args.labels_dir:
         ap.error("--images-dir and --labels-dir are required "
                  "(or pass --self-test)")
+
+    if args.coco_json:
+        written = convert_coco_dataset(
+            args.coco_json, args.labels_dir, include_crowd=args.include_crowd,
+        )
+        print(f"converted {len(written)} image(s)' COCO annotations to "
+              f"instance-label images in {args.labels_dir}", file=sys.stderr)
 
     pairs = _find_pairs(args.images_dir, args.labels_dir)
     if not pairs:

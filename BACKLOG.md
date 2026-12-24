@@ -856,15 +856,45 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
 When this list empties, add 2-3 new concrete, genuinely useful items here
 (not busywork) before implementing the next one.
 
-- [ ] `score_external.py` only accepts ground truth as one instance-label
+- [x] `score_external.py` only accepted ground truth as one instance-label
       image per micrograph. The PSDI dataset identified above actually ships
       its validation split as a COCO instance-segmentation JSON (plus binary
       masks), and other real datasets found during the same search use COCO
-      JSON only, with no label-image equivalent at all. Add a small, tested
-      `coco_to_label_image()` conversion step (COCO JSON + image dimensions
-      -> one instance-label array per image id) so a COCO-annotated dataset
-      doesn't need its own one-off adapter script before `score_external.py`
-      can use it.
+      JSON only, with no label-image equivalent at all. Added a small,
+      tested `coco_to_label_image()` conversion step (COCO dict + image id ->
+      one instance-label array), `convert_coco_dataset()` (a whole COCO JSON
+      file -> one instance-label TIFF per image, written to a directory), and
+      a `--coco-json FILE` CLI flag that runs the conversion into
+      `--labels-dir` before scoring -- so a COCO-annotated dataset no longer
+      needs its own one-off adapter script before `score_external.py` can use
+      it. Covers the two segmentation encodings that need no extra
+      dependency: polygons (what every manual annotation tool behind the
+      real datasets found produces) and uncompressed RLE (`counts` as a list
+      of ints); `iscrowd` annotations are skipped by default
+      (`--include-crowd` to keep them), and overlapping masks resolve by file
+      order (later wins), both documented on `coco_to_label_image()` itself.
+      Deliberately does *not* reimplement COCO's *compressed* RLE
+      (`counts` as a string) -- that is `pycocotools`' own custom binary
+      codec, not a dependency of this project, and a hand-rolled decoder for
+      it could not be checked against real data this sandbox cannot
+      download; `segmentation_to_mask()` raises a clear `NotImplementedError`
+      naming `pycocotools` instead of guessing. 13 new tests in
+      `tests/test_score_external.py` (full suite now 268: 253 passed in one
+      run, plus `test_app_smoke.py`'s 15 run separately since it needs
+      `streamlit` installed) pin the uncompressed-RLE decode against a
+      hand-built, column-major-verified mask, the polygon rasterizer, both
+      `segmentation_to_mask` error paths, crowd/overlap/unknown-image-id
+      behaviour of `coco_to_label_image`, `convert_coco_dataset`'s file
+      output, and one end-to-end run through `score_pair` on a real
+      synthetic image + a hand-built COCO annotation of one of its own
+      particles -- not just that conversion alone produces *some* array.
+      README's "Real-micrograph scoring harness" and CONTRIBUTING.md step 7
+      updated to match (the old
+      text claiming COCO conversion was out of scope is now wrong and was
+      corrected, not left stale next to the new code). Still not run against
+      actual downloaded PSDI data -- that half of the original item (above)
+      remains blocked on this sandbox's network allowlist, unchanged from
+      before.
 - [ ] `score_external.py`'s IoU-matching treats every false positive and
       false negative as equally bad, but a detection that is merely split or
       merged with a touching neighbour (a watershed under- or over-split) is

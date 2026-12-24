@@ -145,6 +145,11 @@ expects (one ground-truth instance-label image per micrograph: background
 ```bash
 python score_external.py --self-test                     # sanity-checks the scoring code itself
 python score_external.py --images-dir DIR --labels-dir DIR --summary scores.csv
+
+# dataset ships COCO instance-segmentation JSON instead of label images
+# (e.g. the recommended PSDI gold-nanoparticle set) -- converts first:
+python score_external.py --images-dir DIR --coco-json annotations.json \
+    --labels-dir converted_labels --summary scores.csv
 ```
 
 Getting the actual images and ground truth onto disk is a manual step in
@@ -152,12 +157,15 @@ most development environments: these datasets are hosted on research-data
 repositories (Dryad, Zenodo, PSDI/STFC), not GitHub or a package registry, so
 some sandboxed CI/agent environments with restricted outbound network access
 cannot download them directly (this was confirmed directly, not assumed, in
-the environment this harness was built in — see BACKLOG.md). If a real
-dataset's annotations aren't already one label image per micrograph (a COCO
-instance-segmentation JSON, or one binary mask file per particle, are both
-common instead), write a small adapter script that converts them into that
-form before pointing `--labels-dir` at it; that conversion is dataset-
-specific and intentionally isn't guessed at in `score_external.py` itself.
+the environment this harness was built in — see BACKLOG.md). `--coco-json`
+(see `coco_to_label_image()` in `score_external.py`) handles a COCO
+instance-segmentation JSON's polygon or uncompressed-RLE segmentations
+directly — no one-off adapter script needed for that case. Compressed RLE
+(`counts` as a string) needs `pycocotools` to decode and isn't reimplemented
+here (not a dependency of this project); and a dataset shipping one binary
+mask file per particle, or some other bespoke format, still needs a small
+adapter script that converts it into a label image before pointing
+`--labels-dir` at it directly.
 
 ## Common setup problems
 

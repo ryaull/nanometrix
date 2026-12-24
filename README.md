@@ -354,20 +354,25 @@ each side used once -- the same matching discipline `validate.py`'s
 `match_particles` already uses, just on mask overlap instead of centroid
 distance), and reports detection precision/recall/F1 at a chosen IoU bar
 plus, for matched particles, mean size error and circularity difference
-against the human-drawn boundary. It expects one ground-truth *instance-
-label* image per micrograph (background 0, each particle a distinct integer)
-rather than any one published dataset's native format (per-instance binary
-masks, a COCO JSON, ...), since that format is exactly what
-`AnalysisResult.labels` already uses internally and needs no new ground-truth
-code path; turning a specific real dataset's own annotations into that form
-is a small, dataset-specific adapter script, deliberately left for whoever
-has the data in hand rather than guessed at here. `python score_external.py
+against the human-drawn boundary. Its own ground truth is one *instance-
+label* image per micrograph (background 0, each particle a distinct
+integer), exactly what `AnalysisResult.labels` already uses internally, so
+scoring itself needs no new ground-truth code path. The PSDI dataset above
+(and the other real candidates found) ships COCO instance-segmentation JSON
+instead, so `score_external.py --coco-json annotations.json --labels-dir
+DIR` converts that directly via `coco_to_label_image()` -- polygon or
+uncompressed-RLE segmentations, `iscrowd` annotations skipped by default --
+no one-off adapter script needed for that case. Compressed RLE (`counts` as
+a string) needs `pycocotools` to decode and is deliberately not
+reimplemented here, since it isn't a dependency of this project; a dataset
+in some other bespoke format (one binary mask file per particle, say) still
+needs a small, dataset-specific adapter script. `python score_external.py
 --self-test` proves the IoU-matching and scoring arithmetic are correct
 against this project's own synthetic generator as a stand-in fixture -- this
 is an engineering self-check, not a real-accuracy result, and the script
 says so in its own output. See `tests/test_score_external.py` for the full
-test coverage (hand-built label arrays with known, exact IoU values, plus the
-synthetic stand-in).
+test coverage (hand-built label arrays and COCO fixtures with known, exact
+overlaps, plus the synthetic stand-in).
 
 ## Repository layout
 
