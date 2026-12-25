@@ -167,6 +167,14 @@ mask file per particle, or some other bespoke format, still needs a small
 adapter script that converts it into a label image before pointing
 `--labels-dir` at it directly.
 
+The per-image table (and `--summary` CSV) also breaks unmatched detections
+down into splits, merges, and plain misses/spurious detections instead of
+one undifferentiated false-positive/false-negative count — see the
+README's "Real-micrograph scoring harness" section and
+`classify_unmatched()`'s docstring in `score_external.py`.
+`--merge-split-coverage` (default 0.5) controls how much of a particle's
+area its unmatched partners must jointly cover to count as a split/merge.
+
 ## Common setup problems
 
 - **`ImportError: nanometrix needs OpenCV (cv2), but it failed to import: ...

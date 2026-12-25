@@ -31,6 +31,7 @@ from score_external import (
     _find_pairs,
     _polygon_to_mask,
     _uncompressed_rle_to_mask,
+    classify_unmatched,
     coco_to_label_image,
     convert_coco_dataset,
     greedy_iou_match,
@@ -167,6 +168,181 @@ def test_score_pair_handles_no_ground_truth_particles():
     # reported as a false negative by definition; precision reflects however
     # many detections the (presumably near-empty) image still produced.
     assert row["recall"] == 1.0
+
+
+def test_score_pair_perfect_detection_reports_zero_splits_and_merges():
+    # Same fixture as test_score_pair_perfect_detection_on_synthetic_image:
+    # a clean detection has no unmatched particles on either side at all, so
+    # every one of the new merge/split diagnostic counts must be exactly
+    # zero rather than merely absent.
+    truth = generate(SynthConfig(seed=3, n_particles=30))
+    fair = truth.labels.copy()
+    clipped_ids = np.nonzero(truth.clipped)[0] + 1
+    fair[np.isin(fair, clipped_ids)] = 0
+
+    row = score_pair(truth.image, fair, iou_threshold=0.5, nm_per_px=truth.nm_per_px)
+    assert row["n_split_groups"] == 0
+    assert row["n_split_predictions"] == 0
+    assert row["n_merge_groups"] == 0
+    assert row["n_merge_truths"] == 0
+    assert row["n_plain_false_positives"] == row["false_positives"]
+    assert row["n_plain_false_negatives"] == row["false_negatives"]
+
+
+# --------------------------------------------------------------------------
+# classify_unmatched
+#
+# BACKLOG.md: a detection merely split or merged with a touching neighbour
+# is a different failure mode from missing a particle outright, and the
+# README's "Boundary-detection step swap" already shows this pipeline's
+# recall failure mode at high packing density *is* mostly merge/split, not
+# pure misses -- these pin the classification against small, hand-built
+# label arrays with exact, known overlaps (never real data).
+# --------------------------------------------------------------------------
+
+def test_classify_unmatched_identifies_a_clean_split():
+    # Truth particle 1 (a 10x4 block) is detected as two separate, touching
+    # predictions that together cover it exactly -- the watershed
+    # over-splitting failure mode the backlog item names.
+    pred = np.zeros((10, 10), dtype=np.int32)
+    truth = np.zeros((10, 10), dtype=np.int32)
+    truth[0:10, 6:10] = 1
+    pred[0:5, 6:10] = 2
+    pred[5:10, 6:10] = 3
+    classification = classify_unmatched(pred, truth, matches=[])
+    assert classification["splits"] == [(1, [2, 3])]
+    assert classification["merges"] == []
+    assert classification["plain_false_negatives"] == []
+    assert classification["plain_false_positives"] == []
+
+
+def test_classify_unmatched_identifies_a_clean_merge():
+    # Symmetric case: one prediction (an 8x4 block) exactly covers two
+    # separate, touching true particles -- an under-split/merge.
+    pred = np.zeros((10, 10), dtype=np.int32)
+    truth = np.zeros((10, 10), dtype=np.int32)
+    pred[2:10, 0:4] = 1
+    truth[2:6, 0:4] = 2
+    truth[6:10, 0:4] = 3
+    classification = classify_unmatched(pred, truth, matches=[])
+    assert classification["merges"] == [(1, [2, 3])]
+    assert classification["splits"] == []
+    assert classification["plain_false_negatives"] == []
+    assert classification["plain_false_positives"] == []
+
+
+def test_classify_unmatched_single_full_overlap_partner_is_not_a_split():
+    # One predicted particle fully covers one true particle (100% coverage)
+    # but there is only *one* contributing partner on the other side -- that
+    # is a near-miss match (e.g. one that failed a stricter IoU threshold
+    # for some other reason), not a split or a merge, so both stay plain.
+    pred = np.zeros((10, 10), dtype=np.int32)
+    truth = np.zeros((10, 10), dtype=np.int32)
+    pred[0:4, 0:4] = 1
+    truth[0:4, 0:4] = 1
+    classification = classify_unmatched(pred, truth, matches=[])
+    assert classification["splits"] == []
+    assert classification["merges"] == []
+    assert classification["plain_false_negatives"] == [1]
+    assert classification["plain_false_positives"] == [1]
+
+
+def test_classify_unmatched_below_coverage_threshold_stays_plain():
+    # Truth particle 1 is a 10x10 block (area 100); two predictions overlap
+    # it but jointly cover only 40 of its 100 pixels -- below the default
+    # 0.5 coverage bar -- so this is not classified as a split, and neither
+    # prediction touches any *other* truth particle, so neither is a merge
+    # either: everything stays a plain miss/spurious detection.
+    pred = np.zeros((20, 20), dtype=np.int32)
+    truth = np.zeros((20, 20), dtype=np.int32)
+    truth[0:10, 0:10] = 1
+    pred[0:2, 0:10] = 1   # 20px, fully inside truth 1
+    pred[2:4, 0:10] = 2   # 20px, fully inside truth 1 (40px total of 100)
+    classification = classify_unmatched(pred, truth, matches=[])
+    assert classification["splits"] == []
+    assert classification["merges"] == []
+    assert classification["plain_false_negatives"] == [1]
+    assert classification["plain_false_positives"] == [1, 2]
+
+
+def test_classify_unmatched_excludes_already_matched_particles():
+    # truth 1 / pred 1 are matched (passed in `matches`) despite also fully
+    # overlapping each other the way a split's pieces would -- a matched
+    # particle must never reappear as part of someone else's split/merge.
+    pred = np.zeros((10, 10), dtype=np.int32)
+    truth = np.zeros((10, 10), dtype=np.int32)
+    pred[0:4, 0:4] = 1
+    truth[0:4, 0:4] = 1
+    classification = classify_unmatched(pred, truth, matches=[(1, 1, 1.0)])
+    assert classification == {
+        "splits": [], "merges": [],
+        "plain_false_negatives": [], "plain_false_positives": [],
+    }
+
+
+def test_classify_unmatched_no_overlap_is_plain_miss_and_plain_spurious():
+    pred = np.zeros((10, 10), dtype=np.int32)
+    truth = np.zeros((10, 10), dtype=np.int32)
+    truth[0:2, 0:2] = 1       # isolated, nothing predicted there
+    pred[8:10, 8:10] = 1      # isolated, nothing true there
+    classification = classify_unmatched(pred, truth, matches=[])
+    assert classification["plain_false_negatives"] == [1]
+    assert classification["plain_false_positives"] == [1]
+    assert classification["splits"] == []
+    assert classification["merges"] == []
+
+
+def test_classify_unmatched_combined_scene_partitions_match_fp_fn_counts():
+    # One scene with all four outcomes at once: a clean match, a clean
+    # split, a clean merge, a plain miss and a plain spurious detection --
+    # not just that each is individually recognised, but that together they
+    # exactly account for every unmatched id (fp == n_split_predictions +
+    # n_merge_groups + n_plain_false_positives, and the symmetric identity
+    # for fn), the invariant `score_pair` relies on to report counts that
+    # add up.
+    pred = np.zeros((20, 20), dtype=np.int32)
+    truth = np.zeros((20, 20), dtype=np.int32)
+
+    # matched pair (ids 1/1)
+    pred[0:4, 0:4] = 1
+    truth[0:4, 0:4] = 1
+    # truth 2 split into preds 2 and 3
+    truth[0:10, 6:10] = 2
+    pred[0:5, 6:10] = 2
+    pred[5:10, 6:10] = 3
+    # pred 4 merges truths 3 and 4
+    pred[12:20, 0:4] = 4
+    truth[12:16, 0:4] = 3
+    truth[16:20, 0:4] = 4
+    # plain miss: truth 5, isolated
+    truth[0:2, 14:16] = 5
+    # plain spurious: pred 5, isolated
+    pred[18:20, 16:18] = 5
+
+    p_ids, t_ids, ious = mask_iou_pairs(pred, truth)
+    # the split/merge pairs above each sit at IoU 0.5 (half of each side's
+    # own area overlaps the other) -- a higher threshold keeps them out of
+    # `matches` so classify_unmatched is the one that has to explain them.
+    matches = greedy_iou_match(p_ids, t_ids, ious, iou_threshold=0.6)
+    assert matches == [(1, 1, pytest.approx(1.0))]
+
+    classification = classify_unmatched(pred, truth, matches)
+    assert classification["splits"] == [(2, [2, 3])]
+    assert classification["merges"] == [(4, [3, 4])]
+    assert classification["plain_false_negatives"] == [5]
+    assert classification["plain_false_positives"] == [5]
+
+    n_pred, n_truth, tp = 5, 5, len(matches)
+    fp = n_pred - tp
+    fn = n_truth - tp
+    n_split_predictions = sum(len(p) for _t, p in classification["splits"])
+    n_merge_groups = len(classification["merges"])
+    n_merge_truths = sum(len(t) for _p, t in classification["merges"])
+    n_split_groups = len(classification["splits"])
+    assert fp == (n_split_predictions + n_merge_groups
+                  + len(classification["plain_false_positives"]))
+    assert fn == (n_split_groups + n_merge_truths
+                  + len(classification["plain_false_negatives"]))
 
 
 # --------------------------------------------------------------------------

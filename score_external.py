@@ -245,33 +245,59 @@ def convert_coco_dataset(
     return written
 
 
-def mask_iou_pairs(
+def _label_areas(labels: np.ndarray) -> dict[int, int]:
+    """Pixel area of every label value in `labels`, including background
+    (0). A plain `dict(zip(*np.unique(..., return_counts=True)))`, pulled
+    out on its own because both `mask_iou_pairs` and `classify_unmatched`
+    need the *complete* area of every particle -- not just ones that
+    happen to overlap something else -- and the latter needs it even when
+    two label images share no overlapping pixels at all.
+    """
+    vals, counts = np.unique(labels, return_counts=True)
+    return dict(zip(vals.tolist(), counts.tolist()))
+
+
+def _pairwise_overlaps(
     pred: np.ndarray, truth: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """IoU for every (predicted label, ground-truth label) pair that shares
-    at least one pixel, as three parallel arrays (pred ids, truth ids, iou).
+    """Intersection pixel count for every (predicted label, ground-truth
+    label) pair that shares at least one pixel, as three parallel arrays
+    (pred ids, truth ids, intersection pixel count).
 
     Sparse by construction: most label pairs never touch on a real image, so
     this only ever looks at pairs that do, via one joint-id pass over the
     foreground pixels, rather than looping over every combination of
     predicted and true particle (which is what a naive nested loop, or a
-    dense n_pred x n_truth matrix, would do).
+    dense n_pred x n_truth matrix, would do). Shared by `mask_iou_pairs`
+    (which turns these counts into IoUs) and `classify_unmatched` (which
+    needs the raw intersection pixel counts, not a ratio against each
+    pair's own union, to measure how much of *one side's whole area* several
+    partners jointly cover).
     """
     fg = (pred != 0) & (truth != 0)
     if not np.any(fg):
-        return np.zeros(0, int), np.zeros(0, int), np.zeros(0, float)
+        return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.int64)
 
     truth_card = int(truth.max()) + 1
     combo = pred[fg].astype(np.int64) * truth_card + truth[fg].astype(np.int64)
     vals, inter_counts = np.unique(combo, return_counts=True)
     p_ids = (vals // truth_card).astype(np.int64)
     t_ids = (vals % truth_card).astype(np.int64)
+    return p_ids, t_ids, inter_counts
 
-    pred_vals, pred_counts = np.unique(pred, return_counts=True)
-    truth_vals, truth_counts = np.unique(truth, return_counts=True)
-    pred_area = dict(zip(pred_vals.tolist(), pred_counts.tolist()))
-    truth_area = dict(zip(truth_vals.tolist(), truth_counts.tolist()))
 
+def mask_iou_pairs(
+    pred: np.ndarray, truth: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """IoU for every (predicted label, ground-truth label) pair that shares
+    at least one pixel, as three parallel arrays (pred ids, truth ids, iou).
+    """
+    p_ids, t_ids, inter_counts = _pairwise_overlaps(pred, truth)
+    if len(p_ids) == 0:
+        return p_ids, t_ids, np.zeros(0, float)
+
+    pred_area = _label_areas(pred)
+    truth_area = _label_areas(truth)
     unions = np.array([
         pred_area[int(p)] + truth_area[int(t)] - inter
         for p, t, inter in zip(p_ids, t_ids, inter_counts)
@@ -309,9 +335,108 @@ def greedy_iou_match(
     return matches
 
 
+def classify_unmatched(
+    pred_labels: np.ndarray, truth_labels: np.ndarray,
+    matches: list[tuple[int, int, float]],
+    coverage_threshold: float = 0.5,
+) -> dict:
+    """Classify the predicted/true particles `greedy_iou_match` left
+    unmatched as a split, a merge, or a plain miss/spurious detection,
+    instead of counting every one of them as an equally uninformative false
+    positive or false negative.
+
+    BACKLOG.md: a detection that is merely split or merged with a touching
+    neighbour is a different failure mode from missing a particle outright,
+    and the README's "Boundary-detection step swap" already shows this
+    pipeline's recall failure mode at high packing density *is* mostly
+    merge/split, not pure misses -- a single IoU-threshold match/no-match
+    cannot distinguish the two.
+
+    A *split* is one unmatched ground-truth particle whose area is mostly
+    covered (its own overlapping pixels sum to at least `coverage_threshold`
+    of its total area -- a majority, by default) by the union of *two or
+    more* unmatched predicted particles: the pipeline broke one real
+    particle into several detections (e.g. watershed over-splitting a
+    touching cluster). The symmetric case, a *merge*, is one unmatched
+    predicted particle whose area is mostly covered by the union of two or
+    more unmatched true particles: several real particles were detected as
+    only one (under-splitting). A single contributing partner on either
+    side is deliberately excluded from both: that is just a low-IoU match
+    that missed `iou_threshold`, not a merge or a split, and is left
+    classified as a plain miss/spurious detection instead. A particle
+    already used by `greedy_iou_match` never re-enters this classification
+    on either side -- it already has its own explanation (a match) and
+    should not also appear as part of someone else's merge/split.
+
+    Returns a dict with:
+      - ``splits``: list of ``(truth_id, [pred_ids])``, each a ground-truth
+        particle broken into several detections.
+      - ``merges``: list of ``(pred_id, [truth_ids])``, each a detection
+        covering several ground-truth particles.
+      - ``plain_false_negatives``: unmatched truth ids that are neither
+        matched nor part of a split.
+      - ``plain_false_positives``: unmatched pred ids that are neither
+        matched nor part of a merge.
+    Every unmatched truth id appears in exactly one of ``splits`` (as the
+    split truth_id), a ``merges`` truth list, or ``plain_false_negatives``;
+    likewise every unmatched pred id appears in exactly one of ``merges``
+    (as the merge pred_id), a ``splits`` pred list, or
+    ``plain_false_positives``.
+    """
+    matched_pred = {p for p, _t, _iou in matches}
+    matched_truth = {t for _p, t, _iou in matches}
+
+    pred_area = _label_areas(pred_labels)
+    truth_area = _label_areas(truth_labels)
+    unmatched_truth = (set(truth_area) - {0}) - matched_truth
+    unmatched_pred = (set(pred_area) - {0}) - matched_pred
+
+    p_ids, t_ids, inter_counts = _pairwise_overlaps(pred_labels, truth_labels)
+    if len(p_ids):
+        keep = np.isin(p_ids, list(unmatched_pred)) & np.isin(t_ids, list(unmatched_truth))
+        p_ids, t_ids, inter_counts = p_ids[keep], t_ids[keep], inter_counts[keep]
+
+    splits: list[tuple[int, list[int]]] = []
+    split_truth_ids: set[int] = set()
+    split_pred_ids: set[int] = set()
+    for t in sorted(unmatched_truth):
+        mask = t_ids == t
+        if int(mask.sum()) < 2:
+            continue  # a single partner is a near-miss, not a split
+        if inter_counts[mask].sum() / truth_area[t] >= coverage_threshold:
+            preds = sorted(int(p) for p in p_ids[mask])
+            splits.append((int(t), preds))
+            split_truth_ids.add(t)
+            split_pred_ids.update(preds)
+
+    merges: list[tuple[int, list[int]]] = []
+    merge_pred_ids: set[int] = set()
+    merge_truth_ids: set[int] = set()
+    for p in sorted(unmatched_pred):
+        mask = p_ids == p
+        if int(mask.sum()) < 2:
+            continue  # a single partner is a near-miss, not a merge
+        if inter_counts[mask].sum() / pred_area[p] >= coverage_threshold:
+            truths = sorted(int(t) for t in t_ids[mask])
+            merges.append((int(p), truths))
+            merge_pred_ids.add(p)
+            merge_truth_ids.update(truths)
+
+    plain_false_negatives = sorted(unmatched_truth - split_truth_ids - merge_truth_ids)
+    plain_false_positives = sorted(unmatched_pred - split_pred_ids - merge_pred_ids)
+
+    return {
+        "splits": splits,
+        "merges": merges,
+        "plain_false_negatives": plain_false_negatives,
+        "plain_false_positives": plain_false_positives,
+    }
+
+
 def score_pair(
     image: np.ndarray, truth_labels: np.ndarray,
     iou_threshold: float = 0.5, nm_per_px: float | None = None,
+    merge_split_coverage: float = 0.5,
 ) -> dict:
     """Analyse `image` and score the result against `truth_labels`.
 
@@ -319,7 +444,11 @@ def score_pair(
     for matched particles only, mean absolute size error and mean circularity
     difference against the ground-truth mask's own shape (measured the same
     way `measure_particles` measures a detection, so the comparison uses one
-    consistent formula on both sides instead of two different ones).
+    consistent formula on both sides instead of two different ones). The
+    unmatched detections/particles behind `false_positives`/`false_negatives`
+    are further broken down by `classify_unmatched` (`merge_split_coverage`
+    is its `coverage_threshold`) into split/merge groups vs. plain misses or
+    spurious detections -- see that function's docstring.
     """
     result = analyze(image, nm_per_px=nm_per_px)
     pred_labels = result.labels
@@ -363,6 +492,16 @@ def score_pair(
                 )
             circ_diffs.append(p_row["circularity"] - t_row["circularity"])
 
+    classification = classify_unmatched(
+        pred_labels, truth_labels, matches, coverage_threshold=merge_split_coverage,
+    )
+    n_split_groups = len(classification["splits"])
+    n_split_predictions = sum(len(preds) for _t, preds in classification["splits"])
+    n_merge_groups = len(classification["merges"])
+    n_merge_truths = sum(len(truths) for _p, truths in classification["merges"])
+    n_plain_fp = len(classification["plain_false_positives"])
+    n_plain_fn = len(classification["plain_false_negatives"])
+
     return {
         "n_true": n_truth,
         "n_measured": n_pred,
@@ -375,6 +514,14 @@ def score_pair(
         "mean_size_error_frac": float(np.mean(size_errs)) if size_errs else np.nan,
         "mean_circularity_diff": float(np.mean(circ_diffs)) if circ_diffs else np.nan,
         "n_matched_for_shape": len(size_errs),
+        # false_positives == n_split_predictions + n_merge_groups + n_plain_false_positives
+        # false_negatives == n_split_groups + n_merge_truths + n_plain_false_negatives
+        "n_split_groups": n_split_groups,
+        "n_split_predictions": n_split_predictions,
+        "n_merge_groups": n_merge_groups,
+        "n_merge_truths": n_merge_truths,
+        "n_plain_false_positives": n_plain_fp,
+        "n_plain_false_negatives": n_plain_fn,
     }
 
 
@@ -447,6 +594,12 @@ def main(argv=None) -> int:
     ap.add_argument("--iou-threshold", type=float, default=0.5,
                      help="minimum mask IoU to count as a matched detection "
                           "(default 0.5, the usual instance-segmentation bar)")
+    ap.add_argument("--merge-split-coverage", type=float, default=0.5,
+                     help="minimum fraction of a particle's own area that "
+                          "two or more unmatched partners on the other side "
+                          "must jointly cover for it to count as a split/"
+                          "merge rather than a plain miss/spurious detection "
+                          "(default 0.5; see classify_unmatched())")
     ap.add_argument("--nm-per-px", type=float, default=None,
                      help="skip scale-bar OCR; most real crops have no "
                           "burnt-in scale bar at all")
@@ -481,7 +634,8 @@ def main(argv=None) -> int:
         try:
             image = load_grayscale(img_path)
             truth_labels = load_label_image(lbl_path)
-            row = score_pair(image, truth_labels, args.iou_threshold, args.nm_per_px)
+            row = score_pair(image, truth_labels, args.iou_threshold, args.nm_per_px,
+                              merge_split_coverage=args.merge_split_coverage)
         except ValueError as exc:
             print(f"error scoring {img_path.name}: {exc}", file=sys.stderr)
             continue
@@ -495,7 +649,10 @@ def main(argv=None) -> int:
     df = pd.DataFrame(rows).set_index("image")
     cols = ["n_true", "n_measured", "true_positives", "false_positives",
             "false_negatives", "precision", "recall", "f1",
-            "mean_size_error_frac", "mean_circularity_diff"]
+            "mean_size_error_frac", "mean_circularity_diff",
+            "n_split_groups", "n_split_predictions",
+            "n_merge_groups", "n_merge_truths",
+            "n_plain_false_positives", "n_plain_false_negatives"]
     print(df[cols].to_string(float_format=lambda v: f"{v:.3f}"))
     print()
     print(f"Aggregate over {len(df)} image(s): "
@@ -503,6 +660,14 @@ def main(argv=None) -> int:
           f"recall={df['recall'].mean():.3f}  "
           f"f1={df['f1'].mean():.3f}  "
           f"mean size error={df['mean_size_error_frac'].mean():.1%}")
+    print(f"Unmatched breakdown, summed over {len(df)} image(s): "
+          f"{int(df['n_split_groups'].sum())} split ground-truth particle(s) "
+          f"(into {int(df['n_split_predictions'].sum())} detections), "
+          f"{int(df['n_merge_groups'].sum())} merged detection(s) "
+          f"(covering {int(df['n_merge_truths'].sum())} ground-truth "
+          f"particles), {int(df['n_plain_false_positives'].sum())} plain "
+          f"spurious detection(s), {int(df['n_plain_false_negatives'].sum())} "
+          f"plain missed particle(s)")
 
     if args.summary:
         args.summary.parent.mkdir(parents=True, exist_ok=True)

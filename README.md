@@ -374,6 +374,31 @@ says so in its own output. See `tests/test_score_external.py` for the full
 test coverage (hand-built label arrays and COCO fixtures with known, exact
 overlaps, plus the synthetic stand-in).
 
+A single IoU-threshold match/no-match treats every unmatched detection and
+every unmatched true particle as equally uninformative, but "Boundary-
+detection step swap" above already shows this pipeline's recall failure
+mode at high packing density *is* mostly merge/split (a watershed cutting a
+touching cluster too finely, or leaving two touching particles as one),
+not pure misses -- a different failure mode that a plain false-positive/
+false-negative count can't distinguish from a genuinely spurious detection
+or a genuinely missed particle. `classify_unmatched()` splits that
+difference out: among the particles `greedy_iou_match` left unmatched, a
+ground-truth particle whose area is mostly covered (by default a majority,
+`--merge-split-coverage`, default 0.5) by the *union of two or more*
+unmatched predictions is a split, and the symmetric case -- one prediction
+mostly covering two or more unmatched true particles -- is a merge; a
+single contributing partner on either side stays a plain miss or spurious
+detection, since that is just a low-IoU near-match, not a merge or a
+split. `score_pair`'s row (and `score_external.py`'s per-image table and
+CSV) reports this as `n_split_groups`/`n_split_predictions`,
+`n_merge_groups`/`n_merge_truths`, and `n_plain_false_positives`/
+`n_plain_false_negatives` alongside the existing `false_positives`/
+`false_negatives`, which the former always add up to (see
+`classify_unmatched()`'s own docstring for the exact partition). See
+`tests/test_score_external.py` for hand-built scenes pinning clean splits,
+clean merges, the below-threshold and single-partner edge cases, and the
+partition identity, against exact known overlaps.
+
 ## Repository layout
 
 ```
