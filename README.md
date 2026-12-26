@@ -417,9 +417,14 @@ validate.py         the ground-truth experiments above
 score_external.py   scores analyze() against a real, externally supplied annotated dataset
 experiments/        one-off studies, including the per-particle confidence test
 profile_pipeline.py per-stage timing breakdown of analyze() on a large image
-samples/            synthetic micrographs + ground_truth.json
+samples/            synthetic micrographs + ground_truth.json (see samples/README.md)
 .github/workflows/  CI: runs the pytest suite on push/PR (tests.yml)
 ```
+
+Every file under `samples/` is synthetic — rendered by `synth.py`, not a
+real SEM/TEM micrograph. See `samples/README.md` for why, and
+`score_external.py` above for the separate (still partly open) question of
+scoring this pipeline against real, externally supplied annotated data.
 
 ## Engineering notes
 
