@@ -963,3 +963,87 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       `test_app_smoke.py` -- `streamlit` needed installing again in this
       environment, same recurring gap noted in several earlier entries
       above).
+
+The real-micrograph item above is still blocked on this sandbox's network
+allowlist (confirmed again, unchanged). With no other open item, add 2-3
+new concrete, genuinely useful ones here before implementing the next one:
+
+- [x] `validate.py`'s `match_particles()` -- the greedy, closest-pair-first,
+      each-side-used-once centroid matching every `exp_*` accuracy
+      experiment and the README's validation tables are built on -- had no
+      direct unit test of its own; coverage showed it was exercised only
+      indirectly through the much slower end-to-end experiments (render an
+      image, segment it, measure it, *then* match), unlike
+      `score_external.py`'s `greedy_iou_match()`/`classify_unmatched()`,
+      which mirror this exact matching discipline on mask overlap instead
+      of centroid distance and do have such hand-built pinning tests.
+      Added `tests/test_validate_match_particles.py` (9 new tests, full
+      suite now 285) building small, exact `SynthResult`/stub-particles
+      fixtures by hand (no image rendering, so the expected match is known
+      up front, not estimated): a basic in-tolerance match, a detection
+      outside tolerance staying unmatched, `tol_frac` moving a borderline
+      pair across the accept/reject line, tolerance scaling with *each
+      truth particle's own* radius (a big and a small truth particle at the
+      same `tol_frac` accept different absolute distances), a clipped truth
+      particle never being a match candidate even when a detection sits
+      exactly on its centroid, two truth particles contesting a single
+      detection (each side used at most once), and the empty-truth /
+      empty-detections edge cases. One test in particular
+      (`test_greedy_matching_prefers_globally_closest_pair_first`) pins the
+      *global* nature of the greedy order specifically -- two truth
+      particles within range of one detection, the second (higher-index)
+      one being the closer claimant -- and was verified to actually catch a
+      regression: temporarily patched `match_particles()` to a naive
+      per-truth-in-index-order greedy (assign each truth its own nearest
+      free detection, visiting truths in order, instead of sorting all
+      (truth, detection) pairs globally by distance first) and confirmed
+      this one test fails against that buggy version (wrong truth index
+      wins the detection) while the other 8 still pass, then restored the
+      real implementation and reran clean. `validate.py` line coverage for
+      `match_particles()` itself went from fully untested to fully covered
+      (confirmed with `pytest --cov=validate`); the file's `exp_*`/
+      `make_figure`/`main` plumbing remains coverage-untested, which is
+      exactly the new item below.
+- [ ] `validate.py` is only 33% line-covered overall (`pytest --cov=validate
+      --cov-report=term-missing`) even after the `match_particles()` item
+      above -- almost everything past it (`evaluate()`'s `res.stats is
+      None`/miscalibrated branch, every bare `exp_baseline`/`exp_resolution`/
+      `exp_noise`/`exp_occlusion`/`summarize_occlusion` wrapper, `make_figure()`,
+      `main()`) runs only when someone executes `python validate.py` by hand
+      to regenerate the README's tables/figure, never under pytest. Add a
+      small, fast (`seeds=1`, tiny `n_particles`) smoke test per `exp_*`
+      wrapper asserting it returns a DataFrame with the columns the README
+      table/`make_figure()` actually consumes, plus one test calling
+      `evaluate()` directly with a config engineered to miscalibrate (no
+      scale bar) to pin the `not res.calibration.ok` early-return row shape
+      -- mirroring how `test_validate.py` already smoke-tests
+      `exp_splitter_timing()`, just for the experiments that test file
+      doesn't touch.
+- [ ] `cli.py` is 88% line-covered; the two largest untested stretches are
+      both real behaviour, not dead code: the `--demo` flag's path (lines
+      ~397-419) never exercises its own low-confidence/low-circularity
+      stderr-warning branches (every existing `--demo` test apparently uses
+      clean synthetic input that triggers neither), and the `--workers`>1
+      parallel path's per-file `ValueError` handling (lines ~216-222) --
+      one worker's image failing inside `ProcessPoolExecutor` -- isn't
+      covered by `test_cli_workers.py` either, even though the equivalent
+      single-worker path has a dedicated corrupt-image regression test.
+      Add a regression test for each: a `--demo` run against a config/
+      threshold combination chosen to trip the warnings, and a
+      `--workers 2` batch containing one corrupt image alongside good ones,
+      asserting the batch still completes with the corrupt file reported
+      and skipped (matching `test_workers_still_reports_corrupt_image`'s
+      single-worker sibling).
+- [ ] `mypy nanometrix/ cli.py app.py validate.py score_external.py`
+      currently reports only "Library stubs not installed" for `pandas`
+      (5 modules) and `scipy` (2 modules) -- confirmed by running it today
+      -- which means every module importing either one has been silently
+      *skipped* for real type errors this whole time, not just those two
+      import lines. Add `pandas-stubs` and `scipy-stubs` to
+      `requirements-dev.txt`, rerun `mypy` with them installed, and fix
+      whatever it then reports for real (or narrow any unavoidable false
+      positive with a targeted `# type: ignore[code]`, never a blanket
+      one) -- continuing the project's existing "Static typing" work
+      (which only had `synth.py`'s 5 errors to fix because pandas/scipy
+      typing was never actually being checked) instead of leaving a blind
+      spot mypy can't currently report on at all.
