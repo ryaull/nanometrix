@@ -19,6 +19,26 @@ These tests cover: that `_density_sweep_configs()` is in fact the grid
 columns/invariants, and `find_crossover_coverage()`'s interpolation logic
 pinned against small synthetic tables (no real profiling needed for that
 part, so it stays fast and exact).
+
+BACKLOG.md ("`validate.py` is only 33% line-covered overall ..."): everything
+above only smoke-tests `exp_density()`/`exp_splitter_timing()`, leaving every
+other `exp_*` wrapper -- `exp_baseline`, `exp_resolution`, `exp_noise`,
+`exp_refinement`/`exp_refinement_density20`, `exp_occlusion`/
+`summarize_occlusion`, `exp_boundary_detector`/`exp_boundary_detector_erosion`
+-- exercised only by hand, via `python validate.py`. The tests below add one
+small, fast (`seeds=1`, and the smallest `n_particles` each wrapper's own
+signature allows) smoke test per wrapper, asserting it returns a DataFrame
+(or, for the refinement wrappers, a pair of them) with the columns the
+README's printed tables and `make_figure()` actually read -- so a rename or a
+dropped column in any of these fails here in a few seconds, instead of only
+surfacing as a `KeyError` deep inside a multi-minute `python validate.py` run.
+`test_evaluate_with_no_scale_bar_returns_early_return_row_shape` covers the
+other half of that backlog item: `evaluate()`'s `not res.calibration.ok`
+early-return branch, pinned with a real miscalibrated run (`draw_scale_bar=
+False`, so `calibrate()` never finds a bar to read) rather than a mocked
+`Calibration`, and checking that the early-return row is genuinely missing
+`true_d50`/`meas_d50` (only ever added on the path past that branch), not
+just that it doesn't raise.
 """
 
 from __future__ import annotations
@@ -29,6 +49,7 @@ import pandas as pd
 import pytest
 
 import validate
+from nanometrix import SynthConfig
 from validate import (
     _density_sweep_configs,
     exp_splitter_timing,
@@ -186,3 +207,141 @@ def test_find_crossover_coverage_single_point_returns_none():
     # A lone point at the tie is still reported (no pair needed to detect
     # an exact match at the last/only row).
     assert find_crossover_coverage(df) == pytest.approx(0.20)
+
+
+# --------------------------------------------------------------------------
+# smoke tests for the remaining exp_* wrappers (BACKLOG.md: validate.py was
+# only 33% line-covered; see the module docstring above)
+# --------------------------------------------------------------------------
+
+def test_exp_baseline_returns_expected_columns():
+    # One row per (modality, median_diameter_nm, nm_per_px) combo, per seed.
+    df = validate.exp_baseline(seeds=1)
+
+    assert len(df) == 4
+    for col in ("modality", "calibrated", "calib_error_pct", "recall",
+                "precision", "size_mape", "size_bias_pct", "d50_error_pct",
+                "true_d50", "meas_d50", "circularity"):
+        assert col in df.columns
+    # Realistic conditions (moderate density, ordinary dose): the scale bar
+    # should read cleanly, which is what lets main()'s true-vs-measured D50
+    # correlation and make_figure()'s baseline scatter use every row.
+    assert df["calibrated"].all()
+    assert df["true_d50"].notna().all()
+    assert df["meas_d50"].notna().all()
+
+
+def test_exp_resolution_returns_expected_columns():
+    # One row per particle-diameter-in-pixels point, per seed.
+    df = validate.exp_resolution(seeds=1)
+
+    assert len(df) == 8
+    for col in ("diameter_px", "recall", "size_mape", "size_bias_pct"):
+        assert col in df.columns
+    assert sorted(df["diameter_px"].unique()) == [6, 9, 13, 20, 30, 45, 70, 100]
+
+
+def test_exp_noise_returns_expected_columns():
+    # One row per electron-dose point, per seed.
+    df = validate.exp_noise(seeds=1)
+
+    assert len(df) == 7
+    for col in ("noise_electrons", "recall", "size_mape", "calibrated"):
+        assert col in df.columns
+    assert sorted(df["noise_electrons"]) == [8, 15, 30, 60, 120, 250, 500]
+
+
+def test_exp_refinement_returns_expected_columns_for_both_arms():
+    # Smallest n_particles this wrapper's own signature allows while still
+    # giving every (modality, median, nm_per_px) combo a few particles to
+    # measure; exp_refinement() returns (off, on), not one DataFrame.
+    ref_off, ref_on = validate.exp_refinement(seeds=1, n_particles=10)
+
+    for df in (ref_off, ref_on):
+        assert len(df) == 4  # one row per (modality, median, nm_per_px) combo
+        for col in ("coverage", "size_mape", "size_bias_pct",
+                    "d50_error_pct", "circularity"):
+            assert col in df.columns
+
+
+def test_exp_refinement_density20_returns_expected_columns_for_both_arms():
+    # Its own n_particles=34 is fixed by the wrapper (chosen to hit ~20%
+    # coverage, per its docstring), not overridable the way exp_refinement's
+    # is -- so seeds=1 is the only knob available to keep this fast.
+    ref_off, ref_on = validate.exp_refinement_density20(seeds=1)
+
+    for df in (ref_off, ref_on):
+        assert len(df) == 4
+        for col in ("coverage", "size_mape", "size_bias_pct",
+                    "d50_error_pct", "circularity"):
+            assert col in df.columns
+
+
+def test_exp_occlusion_and_summarize_occlusion_return_expected_columns():
+    # exp_occlusion() returns one row per true, non-clipped particle (not
+    # per config), so its row count isn't fixed the way the other wrappers'
+    # are -- assert the columns and the occlusion_prob_cfg sweep points
+    # instead.
+    occ = validate.exp_occlusion(seeds=1)
+
+    for col in ("occlusion_prob_cfg", "occluded_frac", "detected",
+                "size_error_pct", "circularity"):
+        assert col in occ.columns
+    assert sorted(occ["occlusion_prob_cfg"].unique()) == [0.0, 0.15, 0.30, 0.45]
+    assert len(occ) > 0
+
+    summary = validate.summarize_occlusion(occ)
+    for col in ("bin", "n", "recall", "mape", "bias", "circularity"):
+        assert col in summary.columns
+    # Every row lands in one of the four README-reported bands, and every
+    # true particle is accounted for exactly once across the bands.
+    assert set(summary["bin"]) <= set(validate.OCCLUSION_BIN_LABELS)
+    assert int(summary["n"].sum()) == len(occ)
+
+
+def test_exp_boundary_detector_returns_expected_columns():
+    # Reuses exp_density()'s 7-point packing-density grid (split_touching=
+    # False instead of the watershed default), so the shape matches
+    # test_exp_density_uses_the_same_grid_as_density_sweep_configs() above.
+    df = validate.exp_boundary_detector(seeds=1)
+
+    assert len(df) == 7
+    for col in ("n_particles_cfg", "coverage", "recall", "size_mape",
+                "circularity"):
+        assert col in df.columns
+    assert sorted(df["n_particles_cfg"]) == [12, 25, 45, 70, 100, 130, 160]
+
+
+def test_exp_boundary_detector_erosion_returns_expected_columns():
+    # Same grid again, this time swapped against contact_splitters.erosion_split.
+    df = validate.exp_boundary_detector_erosion(seeds=1)
+
+    assert len(df) == 7
+    for col in ("n_particles_cfg", "coverage", "recall", "size_mape",
+                "circularity"):
+        assert col in df.columns
+    assert sorted(df["n_particles_cfg"]) == [12, 25, 45, 70, 100, 130, 160]
+
+
+def test_evaluate_with_no_scale_bar_returns_early_return_row_shape():
+    # draw_scale_bar=False means calibrate() never finds a bar candidate at
+    # all ("no scale bar found"), so res.calibration.ok is genuinely False --
+    # not a mocked Calibration -- which is what exercises evaluate()'s
+    # `res.stats is None or not res.calibration.ok` early-return branch.
+    cfg = SynthConfig(seed=900, modality="SEM", median_diameter_nm=40,
+                       nm_per_px=0.5, n_particles=20, draw_scale_bar=False)
+
+    row = validate.evaluate(cfg)
+
+    assert row is not None
+    assert row["calibrated"] is False
+    assert math.isnan(row["calib_error_pct"])
+    assert row["recall"] == 0.0
+    assert row["precision"] == 0.0
+    for col in ("d50_error_pct", "size_mape", "size_bias_pct", "circularity"):
+        assert math.isnan(row[col])
+    # true_d50/meas_d50 are only ever added on the path past this branch
+    # (see the full-row code further down evaluate()) -- the early-return
+    # row must not have picked them up some other way.
+    assert "true_d50" not in row
+    assert "meas_d50" not in row

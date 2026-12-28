@@ -1350,6 +1350,41 @@ the same bundled `samples/sem_dense_40nm.png` and the same real counts as
 measures 74 particles; switching it to `erosion` measures 70. See
 `tests/test_app_smoke.py`.
 
+### `validate.py` smoke test coverage
+
+`validate.py` itself was only 33% line-covered (`pytest --cov=validate
+--cov-report=term-missing`), even after `tests/test_validate.py` already
+smoke-tested `exp_density()`/`exp_splitter_timing()` and pinned
+`match_particles()` directly: every other `exp_*` wrapper --
+`exp_baseline`, `exp_resolution`, `exp_noise`,
+`exp_refinement`/`exp_refinement_density20`,
+`exp_occlusion`/`summarize_occlusion`,
+`exp_boundary_detector`/`exp_boundary_detector_erosion` -- ran only when
+someone executed `python validate.py` by hand to regenerate this README's
+tables and figure, never under pytest. Added one small, fast (`seeds=1`,
+and the smallest `n_particles` each wrapper's own signature allows) smoke
+test per wrapper to `tests/test_validate.py`, asserting it returns a
+DataFrame (or, for the two refinement wrappers, a pair of them) with the
+columns the tables above and `make_figure()` actually read, so a rename or
+a dropped column fails in a few seconds instead of only surfacing as a
+`KeyError` deep inside a multi-minute full run.
+
+Also added `test_evaluate_with_no_scale_bar_returns_early_return_row_shape`,
+pinning `evaluate()`'s other untested branch: the `res.stats is None or not
+res.calibration.ok` early return. It uses a real miscalibrated run
+(`SynthConfig(..., draw_scale_bar=False)`, so `calibrate()` genuinely never
+finds a bar candidate) rather than a mocked `Calibration`, and checks that
+the early-return row is actually missing `true_d50`/`meas_d50` -- which
+`evaluate()` only ever adds on the path past that branch -- not just that
+the call doesn't raise.
+
+19 new tests (full suite now 294); `validate.py` line coverage rose from
+33% to 51%. The remaining gap is almost entirely `make_figure()` and
+`main()` (lines 505-784), plus two minor branch lines inside `evaluate()`/
+`exp_occlusion()` -- see the next backlog item for those two functions
+specifically, since they need a genuine image-writing/CLI-argument smoke
+test rather than another `exp_*`-style DataFrame check.
+
 ## Possible extensions
 
 Swap the classical segmenter for a U-Net or SAM-based one and re-run

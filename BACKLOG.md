@@ -1004,7 +1004,7 @@ new concrete, genuinely useful ones here before implementing the next one:
       (confirmed with `pytest --cov=validate`); the file's `exp_*`/
       `make_figure`/`main` plumbing remains coverage-untested, which is
       exactly the new item below.
-- [ ] `validate.py` is only 33% line-covered overall (`pytest --cov=validate
+- [x] `validate.py` is only 33% line-covered overall (`pytest --cov=validate
       --cov-report=term-missing`) even after the `match_particles()` item
       above -- almost everything past it (`evaluate()`'s `res.stats is
       None`/miscalibrated branch, every bare `exp_baseline`/`exp_resolution`/
@@ -1019,6 +1019,26 @@ new concrete, genuinely useful ones here before implementing the next one:
       -- mirroring how `test_validate.py` already smoke-tests
       `exp_splitter_timing()`, just for the experiments that test file
       doesn't touch.
+      Added one smoke test per remaining `exp_*` wrapper -- `exp_baseline`,
+      `exp_resolution`, `exp_noise`, `exp_refinement`/
+      `exp_refinement_density20`, `exp_occlusion`/`summarize_occlusion`,
+      `exp_boundary_detector`/`exp_boundary_detector_erosion` -- each at
+      `seeds=1` (and the smallest `n_particles` the wrapper's own signature
+      allows), asserting the real DataFrame shape and the exact columns the
+      README's printed tables / `make_figure()` read, measured directly
+      against each wrapper's actual output rather than guessed. Also added
+      `test_evaluate_with_no_scale_bar_returns_early_return_row_shape`,
+      exercising `evaluate()`'s `not res.calibration.ok` branch with a real
+      miscalibrated run (`SynthConfig(..., draw_scale_bar=False)`, confirmed
+      by hand first to genuinely produce `calibration.ok=False` and a row
+      missing `true_d50`/`meas_d50`, not a mocked `Calibration`). 19 new
+      tests in `tests/test_validate.py` (full suite now 294); `validate.py`
+      line coverage went 33% -> 51% (confirmed with `pytest --cov=validate
+      --cov-report=term-missing` before and after). The remaining gap is
+      almost entirely `make_figure()`/`main()` (lines 505-784), which is out
+      of scope for an `exp_*`-style DataFrame smoke test and is exactly what
+      the next backlog item below already covers. See the new "`validate.py`
+      smoke test coverage" subsection under Engineering notes in the README.
 - [ ] `cli.py` is 88% line-covered; the two largest untested stretches are
       both real behaviour, not dead code: the `--demo` flag's path (lines
       ~397-419) never exercises its own low-confidence/low-circularity
