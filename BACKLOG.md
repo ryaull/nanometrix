@@ -1039,7 +1039,7 @@ new concrete, genuinely useful ones here before implementing the next one:
       of scope for an `exp_*`-style DataFrame smoke test and is exactly what
       the next backlog item below already covers. See the new "`validate.py`
       smoke test coverage" subsection under Engineering notes in the README.
-- [ ] `cli.py` is 88% line-covered; the two largest untested stretches are
+- [x] `cli.py` is 88% line-covered; the two largest untested stretches are
       both real behaviour, not dead code: the `--demo` flag's path (lines
       ~397-419) never exercises its own low-confidence/low-circularity
       stderr-warning branches (every existing `--demo` test apparently uses
@@ -1054,6 +1054,35 @@ new concrete, genuinely useful ones here before implementing the next one:
       asserting the batch still completes with the corrupt file reported
       and skipped (matching `test_workers_still_reports_corrupt_image`'s
       single-worker sibling).
+      Measured first rather than assumed (`pytest --cov=cli
+      --cov-report=term-missing tests/test_cli*.py`): `--demo` had *no*
+      end-to-end test anywhere in the suite, not just its warning
+      branches; and the parallel path's existing corrupt-image test
+      already covers the `except ValueError` branch this item names --
+      the actually-untested lines were the `low_confidence_warning()`/
+      `low_circularity_warning()` *print* branches inside
+      `_process_parallel()`'s `try` block, never reached because no test
+      combines `--workers` > 1 with either threshold flag. Added
+      `tests/test_cli_coverage_gaps.py`: a plain `--demo` smoke test, a
+      `--demo --min-circularity` test that trips against the demo image's
+      real ~0.961 mean circularity, and a `--workers 2` run over two real
+      bundled samples with both threshold flags set to trip on the dense
+      one only. The `--demo` confidence-warning half turned out to be
+      unreachable, not just untested: `--demo` always analyses the same
+      hardcoded `SynthConfig(seed=7, ...)` image, whose scale bar reads at
+      OCR confidence 1.00 every time (checked by running `--demo` three
+      times), and `--confidence-threshold`'s valid range tops out at 1.0,
+      so `cal.confidence >= threshold` always holds at the maximum
+      allowed value -- no threshold trips it without changing what
+      `--demo` itself generates. Pinned this as
+      `test_demo_cannot_trip_confidence_warning_at_max_threshold` (asserts
+      exit 0 even at the max threshold) instead of silently skipping it,
+      so a future change making that branch reachable fails the test
+      rather than leaving it quietly uncovered forever. 6 new tests (full
+      suite now 300, all passing); `cli.py` line coverage rose from 83%
+      (not 88% -- today's number, measured fresh) to 92%. See the new
+      "`cli.py` coverage: `--demo` and the `--workers` parallel path"
+      subsection under Engineering notes in the README.
 - [ ] `mypy nanometrix/ cli.py app.py validate.py score_external.py`
       currently reports only "Library stubs not installed" for `pandas`
       (5 modules) and `scipy` (2 modules) -- confirmed by running it today

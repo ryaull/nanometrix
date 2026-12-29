@@ -1385,6 +1385,50 @@ the call doesn't raise.
 specifically, since they need a genuine image-writing/CLI-argument smoke
 test rather than another `exp_*`-style DataFrame check.
 
+### `cli.py` coverage: `--demo` and the `--workers` parallel path
+
+`cli.py` was 83% line-covered (`pytest --cov=cli --cov-report=term-missing
+tests/test_cli*.py`), with two real gaps: `--demo` had no end-to-end test
+at all anywhere in the suite (not just its warning branches -- the entire
+`if args.demo:` block), and the `--workers`>1 parallel path's per-file
+`low_confidence_warning()`/`low_circularity_warning()` checks inside
+`_process_parallel()` were never exercised, since the existing parallel
+corrupt-image test (`test_cli_workers.py`) only drives that function's
+`except ValueError` branch, and neither `--confidence-threshold` nor
+`--min-circularity`'s own test files ever pass `--workers` > 1.
+
+Added `tests/test_cli_coverage_gaps.py`: a plain `--demo` smoke test; a
+`--demo --min-circularity` test that genuinely trips the warning against
+the demo image's real, deterministic ~0.961 mean circularity; and a
+`--workers 2` run over two real bundled samples (`sem_dense_40nm.png` +
+`sem_au_40nm.png`) with both `--confidence-threshold` and
+`--min-circularity` set to trip on the dense sample only, driving both
+warning branches through the parallel path specifically.
+
+One part of the item turned out not to be implementable as asked, and the
+reason is itself pinned as a test rather than left as a skipped
+assumption: `--demo` always analyses the same hardcoded
+`SynthConfig(seed=7, ...)` image, whose scale bar reads at OCR confidence
+1.00 every time (checked by actually running `--demo` three times, not
+assumed from the config). `--confidence-threshold` is validated to the
+closed range `[0.0, 1.0]`, and `low_confidence_warning()` only fires when
+`cal.confidence < threshold` -- so at the maximum allowed threshold,
+`1.00 >= 1.0` always holds and the warning can never fire via `--demo` as
+currently implemented, independent of which threshold value is chosen.
+`test_demo_cannot_trip_confidence_warning_at_max_threshold` asserts this
+directly (exit code 0 even at `--confidence-threshold 1.0`), so a future
+change to `--demo`'s hardcoded config or to `calibrate()`'s confidence
+scoring that makes this branch reachable will fail the test -- which is
+the point: it means a real trip-it test should be added alongside it at
+that time.
+
+6 new tests (full suite now 300); `cli.py` line coverage rose from 83% to
+92%. The remaining gap (lines 89-98, 106, 429-430, 434-435, 473) is
+figure-saving, the folder/file-not-found branches, and the
+`if __name__ == "__main__":` guard -- all outside what this item scoped,
+and the now-confirmed-dead confidence-warning line inside `--demo`
+discussed above.
+
 ## Possible extensions
 
 Swap the classical segmenter for a U-Net or SAM-based one and re-run
