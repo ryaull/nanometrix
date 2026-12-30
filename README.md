@@ -568,6 +568,42 @@ a manual `generate()` smoke check); it's purely type-checker bookkeeping in
 the synthetic-micrograph generator used for testing and validation, not the
 measurement path.
 
+The `--ignore-missing-imports --follow-imports=silent nanometrix/` run above
+stays deliberately narrow (one directory, both flags suppressing untyped
+third-party imports and errors from modules it only reaches indirectly).
+Running plain `mypy nanometrix/ cli.py app.py validate.py score_external.py`
+-- no flags, the whole top-level surface -- used to report only "Library
+stubs not installed" for `pandas` and `scipy`, which meant every module
+importing either one was silently skipped for *real* type errors, not just
+flagged on those two import lines. Adding `pandas-stubs` and `scipy-stubs`
+(now in `requirements-dev.txt`) cleared those, and underneath them surfaced
+9 real pre-existing errors, all now fixed:
+
+- `profile_pipeline.py`'s two reads of `pstats.Stats.stats` (a real,
+  documented, public attribute that mypy's bundled `pstats.pyi` simply
+  doesn't declare) -- a typeshed stub gap, not a bug; narrowed with a
+  `# type: ignore[attr-defined]` on each line.
+- `validate.py`'s `evaluate()` used `res.calibration.nm_per_px` inside a
+  ternary guarded by `res.calibration.ok` -- the exact same
+  boolean-implies-not-`None` pattern as `measure_particles()` above; fixed
+  the same way, by spelling `nm_per_px is not None` into the condition
+  itself.
+- `validate.py`'s `exp_splitter_timing()` built a per-row `dict` that
+  included `cfg.seed` (typed `int | None` on `SynthConfig`, though the only
+  caller feeding this loop always passes a concrete seed); a plain `dict`
+  has one value type for every key, so that lone `None` possibility
+  widened the type of unrelated keys too and broke the arithmetic on
+  `watershed_seconds`/`erosion_seconds` several lines later. Fixed with an
+  `assert cfg.seed is not None` (documenting and checking the real
+  invariant, not just silencing the checker) plus an explicit
+  `dict[str, int | float]` annotation.
+
+`pytesseract` remains unresolved in the plain run (an `import-untyped`
+error) -- confirmed no `types-pytesseract`/`pytesseract-stubs` package
+exists to install, unlike `pandas`/`scipy`, which is exactly why the clean
+`nanometrix/` run above already works around it with
+`--ignore-missing-imports`.
+
 ### Doctest examples
 
 `measure_particles()`, `specific_surface_area()` and `summarize_sizes()` in

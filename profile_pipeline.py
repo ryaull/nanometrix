@@ -142,7 +142,11 @@ _SPLIT_FN_DISPLAY_NAMES = {
 def _key_for(stats: pstats.Stats, module, funcname: str) -> StatsKey | None:
     """The `pstats.Stats.stats` key for `funcname` as defined in `module`."""
     filename = module.__file__
-    for key in stats.stats:
+    # `pstats.Stats.stats` is a real, documented, public attribute (set by
+    # `load_stats()`/the stdlib profilers' `create_stats()`) -- just one
+    # typeshed's bundled `pstats.pyi` doesn't declare, so this is a stub gap,
+    # not a real type error.
+    for key in stats.stats:  # type: ignore[attr-defined]
         if key[0] == filename and key[2] == funcname:
             return key
     return None
@@ -156,7 +160,9 @@ def _direct_callees(stats: pstats.Stats, caller_key: StatsKey | None) -> CalleeT
     out: CalleeTotals = {}
     if caller_key is None:
         return out
-    for key, (_cc, _nc, _tt, _ct, callers) in stats.stats.items():
+    # Same typeshed stub gap as `_key_for()` above: `.stats` is real at
+    # runtime, just undeclared in `pstats.pyi`.
+    for key, (_cc, _nc, _tt, _ct, callers) in stats.stats.items():  # type: ignore[attr-defined]
         if caller_key in callers:
             out[key] = callers[caller_key]
     return out

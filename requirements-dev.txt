@@ -3,3 +3,5 @@
 
 pytest>=7.4
 scikit-learn>=1.3     # experiments/edge_disagreement.py only
+pandas-stubs>=2.0     # mypy: type stubs for pandas (see README's "Static typing")
+scipy-stubs>=1.10     # mypy: type stubs for scipy (see README's "Static typing")

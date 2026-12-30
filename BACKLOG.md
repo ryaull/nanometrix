@@ -1083,7 +1083,7 @@ new concrete, genuinely useful ones here before implementing the next one:
       (not 88% -- today's number, measured fresh) to 92%. See the new
       "`cli.py` coverage: `--demo` and the `--workers` parallel path"
       subsection under Engineering notes in the README.
-- [ ] `mypy nanometrix/ cli.py app.py validate.py score_external.py`
+- [x] `mypy nanometrix/ cli.py app.py validate.py score_external.py`
       currently reports only "Library stubs not installed" for `pandas`
       (5 modules) and `scipy` (2 modules) -- confirmed by running it today
       -- which means every module importing either one has been silently
@@ -1096,3 +1096,74 @@ new concrete, genuinely useful ones here before implementing the next one:
       (which only had `synth.py`'s 5 errors to fix because pandas/scipy
       typing was never actually being checked) instead of leaving a blind
       spot mypy can't currently report on at all.
+      - Pinned `pandas-stubs>=2.0` and `scipy-stubs>=1.10` (the same
+        `>=`-style bound the rest of `requirements-dev.txt` uses) and
+        installed them fresh today: pip resolved `pandas-stubs
+        3.1.2.261202` and `scipy-stubs 1.18.1.3` against this
+        environment's `pandas 3.0.5`/`scipy 1.18.1`, and also pulled in
+        `numpy 2.6.0` (up from 2.5.3) as a transitive dependency -- ran
+        the full test suite before committing specifically to check that
+        upgrade (300 passed, same count as before).
+      - This item's own premise ("only Library stubs not installed")
+        undercounted what was actually silently skipped: re-running the
+        exact command *before* touching stubs, fresh today, found 20
+        errors in 11 files, not 7 "Library stubs not installed" lines --
+        also 1 for `pytesseract` (a different, unrelated untyped import),
+        1 for `streamlit` (`import-not-found` in `app.py`, since this
+        environment didn't have it installed until this session), and 9
+        *already-real* type errors in `profile_pipeline.py` and
+        `validate.py`, reachable because this command (unlike the
+        existing `mypy --ignore-missing-imports --follow-imports=silent
+        nanometrix/` from the "Static typing" section) has no
+        `--follow-imports=silent` to suppress errors in modules it only
+        reaches indirectly (`validate.py` does `from profile_pipeline
+        import ...` inside `exp_splitter_timing()`). Installed `streamlit`
+        too (needed anyway for `tests/test_app_smoke.py` to collect, same
+        as the previous item already found) so the command's own `app.py`
+        target would resolve.
+      - After installing `pandas-stubs`/`scipy-stubs`, all 7 "Library
+        stubs not installed" lines and the `streamlit` line were gone, and
+        of the 9 real errors found underneath them:
+        - `profile_pipeline.py:145,159` -- `"Stats" has no attribute
+          "stats"`: a genuine typeshed gap, not a real bug --
+          `pstats.Stats.stats` is a real, documented, public attribute
+          (set by `load_stats()`), just absent from mypy's bundled
+          `pstats.pyi` (confirmed by reading that stub directly). Narrowed
+          with `# type: ignore[attr-defined]` on each of the two lines
+          that read it, each with a comment saying why, rather than a
+          blanket per-file or per-module ignore.
+        - `validate.py:119-121` -- `res.calibration.nm_per_px` used in a
+          ternary guarded by `res.calibration.ok` (a property defined as
+          `nm_per_px is not None and nm_per_px > 0`), the exact same
+          "boolean implies not-None, but a type checker can't follow
+          that" pattern `measure_particles()` already hit (see "Static
+          typing" below). Fixed the same way: spelled `and
+          res.calibration.nm_per_px is not None` into the condition
+          itself, which changes nothing at runtime (the property already
+          guarantees it) but gives the type checker the narrowing inline.
+        - `validate.py:366-378` (`exp_splitter_timing()`) -- 7 of the 9
+          errors, all from one root cause: its per-row `dict` literal
+          includes `"seed": cfg.seed`, and `SynthConfig.seed` is typed
+          `int | None` (the field's actual default), so mypy inferred the
+          whole dict's value type as `int | float | None` -- which then
+          made the *unrelated* arithmetic on `row["watershed_seconds"]`/
+          `row["erosion_seconds"]` (always `float`, from `Stage.seconds`)
+          fail to type-check, since a plain `dict[str, V]` has one value
+          type for every key, not a per-key type. `_density_sweep_configs()`
+          (the only caller feeding this loop) always passes an explicit
+          `seed=200 + s`, never `None`, so added `assert cfg.seed is not
+          None` (a real runtime check, not just a hint) right before the
+          dict literal and an explicit `row: dict[str, int | float]`
+          annotation, which narrows `cfg.seed` and stops the `None` from
+          entering the dict's inferred type at all.
+      - `mypy nanometrix/ cli.py app.py validate.py score_external.py` now
+        reports exactly 1 error: the `pytesseract` one, which is out of
+        this item's scope (no `pandas`/`scipy` stub involved) and isn't a
+        false positive to silence -- checked `pip index versions` for
+        both `types-pytesseract` and `pytesseract-stubs` and neither
+        exists, so there is no stub package to add for it the way there
+        was for `pandas`/`scipy`; it's exactly why the existing "Static
+        typing" section already scopes its clean `mypy` run to
+        `nanometrix/` with `--ignore-missing-imports`. Re-verified that
+        existing command still reports "Success: no issues found in 10
+        source files" after all of the above. Full suite: 300 passed.

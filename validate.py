@@ -118,7 +118,13 @@ def evaluate(cfg: SynthConfig, refine: bool = False, params=None) -> dict | None
         "calibrated": bool(res.calibration.ok),
         "calib_error_pct": (
             abs(res.calibration.nm_per_px - truth.nm_per_px) / truth.nm_per_px * 100
-            if res.calibration.ok else np.nan
+            # `nm_per_px is not None` is redundant with `ok` at runtime (`ok`
+            # is defined as `nm_per_px is not None and nm_per_px > 0`), but
+            # spelled out inline so a type checker can narrow `nm_per_px`
+            # itself here -- it cannot follow the fact that `ok` already
+            # implies it, the same pattern `measure_particles()` uses.
+            if res.calibration.ok and res.calibration.nm_per_px is not None
+            else np.nan
         ),
     }
 
@@ -359,7 +365,15 @@ def exp_splitter_timing(seeds: int) -> pd.DataFrame:
     rows = []
     for cfg in _density_sweep_configs(seeds):
         truth = generate(cfg)
-        row = {
+        # `_density_sweep_configs()` always passes an explicit `seed=200 + s`
+        # (never the field's `None` default); asserted rather than silently
+        # relied on so a type checker can narrow `cfg.seed` to `int` here --
+        # without it, `row`'s inferred value type picks up `None` from
+        # `SynthConfig.seed`'s `int | None` annotation and the unrelated
+        # arithmetic on `watershed_seconds`/`erosion_seconds` below no longer
+        # type-checks.
+        assert cfg.seed is not None
+        row: dict[str, int | float] = {
             "n_particles_cfg": cfg.n_particles,
             "seed": cfg.seed,
             "coverage": truth.coverage,
