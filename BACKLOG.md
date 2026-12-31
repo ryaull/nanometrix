@@ -1167,3 +1167,76 @@ new concrete, genuinely useful ones here before implementing the next one:
         `nanometrix/` with `--ignore-missing-imports`. Re-verified that
         existing command still reports "Success: no issues found in 10
         source files" after all of the above. Full suite: 300 passed.
+- [x] `nanometrix.io.load_grayscale`'s own docstring says "16-bit micrographs
+      are common", and its body has a whole non-`uint8` branch (min-max
+      rescale to 0-255, plus an `"L"`/`"I;16"`/`"I"` mode check) to handle
+      them -- but nothing in the suite ever exercised it: every test image is
+      built as `Image.fromarray(np.uint8(...))`, and all five bundled
+      `samples/*.png` are themselves ordinary 8-bit PNGs. Add
+      `tests/test_io_bit_depth.py` covering what was previously silent:
+      - A 16-bit grayscale TIFF (PIL mode `"I;16"`, `uint16`) rescales
+        linearly and lands exactly on 0/255 at the extremes -- pinned
+        against a hand-computed array, plus a separate monotonicity check
+        (a strictly-increasing input must not produce an output that
+        reorders) that doesn't depend on the exact formula.
+      - A 32-bit integer TIFF (PIL mode `"I"`, `int32` -- distinct from
+        `"I;16"` and reaches the same rescale branch through a different
+        `img.mode` check) rescales the same way.
+      - A perfectly flat (`hi == lo`) 16-bit image hits the code's explicit
+        `hi > lo` guard rather than dividing by zero: turned warnings into
+        errors around the call so a regression that removed the guard would
+        fail the test loudly, not just produce a silent all-NaN image three
+        steps downstream.
+      - An RGB input (e.g. a colour screenshot of an instrument's live view)
+        converts via luminance weights (~0.299R + 0.587G + 0.114B), not a
+        plain channel average or a single-channel pick -- checked against a
+        combination of R/G/B that makes those three wrong answers (150,
+        100, 200) clearly distinguishable from the right one (~141).
+      - End-to-end, not just at the array level: built a 16-bit TIFF that is
+        an exact linear widening (`v16 = v8 * 257`) of a synthetic
+        micrograph forced to span the full 0-255 range on two background
+        pixels, confirmed `load_grayscale` recovers it byte-for-byte
+        (`np.array_equal`, not a tolerance), and then ran the *actual*
+        `analyze()` pipeline on both the original 8-bit array and the
+        16-bit-sourced one, asserting identical particle count and
+        per-particle `ecd_nm`/`circularity`/`solidity` -- not just that
+        decoding looked right in isolation, but that it analyses the same.
+      7 new tests, full suite now 307 (up from 300), all passing; also
+      clean under this project's own `mypy --ignore-missing-imports
+      --follow-imports=silent` check.
+
+## New backlog items (found while closing out the above)
+
+- [ ] `load_grayscale` silently analyses only the first frame of a
+      multi-page/multi-frame TIFF (confirmed directly: built a 2-frame TIFF
+      with frame 0 mean 50 and frame 1 mean 200 via
+      `Image.open(...).save(..., save_all=True, append_images=[...])`, and
+      `load_grayscale` returned frame 0 with zero indication a second frame
+      existed). Some instruments save a z-stack or multi-channel acquisition
+      this way, so a user pointing NanoMetrix at one gets a result for an
+      arbitrary single frame with no warning at all. Detect `n_frames > 1`
+      (PIL exposes this for multi-frame formats) and raise a `ValueError`
+      naming the file and frame count, the same way other unusable inputs
+      are already rejected in this module, rather than silently picking one.
+- [ ] `score_external.py`'s `coco_to_label_image()` already decodes COCO
+      polygon and uncompressed-RLE segmentations, but refuses *compressed*
+      RLE (`counts` as a string) with a clear error pointing at
+      `pycocotools`, which the README/CONTRIBUTING.md both note is "not a
+      dependency of this project". `pycocotools` is on PyPI (not one of the
+      research-data hosts this sandbox's network allowlist blocks), and its
+      own `mask.encode`/`mask.decode` can build and round-trip a synthetic
+      compressed-RLE fixture for tests without needing any real external
+      dataset. Add it as an optional dependency (imported lazily, inside the
+      function, not at module load) so compressed RLE decodes automatically
+      when it's installed, and keep today's clear error as the fallback
+      when it isn't -- so the recommended PSDI dataset (or any other COCO
+      export using compressed RLE) works without a one-off adapter script
+      the moment someone with network access to fetch it also has
+      `pycocotools` installed.
+- [ ] `nanometrix/__init__.py` defines `__version__ = "1.0.0"`, but nothing
+      exposes it: `cli.py --help` has no `--version`, and there's no test
+      pinning CLI/package version consistency. Add a standard `--version`
+      flag to `cli.py` (printing `nanometrix.__version__` and exiting 0,
+      argparse's usual `action="version"`) plus a regression test, so a bug
+      report or a script can identify which NanoMetrix version produced a
+      given output without reading source.
