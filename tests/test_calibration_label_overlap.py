@@ -16,9 +16,17 @@ Tesseract install, not one:
 2. Pushed closer still, the label's pixels touch the bar's and
    `cv2.connectedComponentsWithStats` merges them into one blob. That merged
    blob fails `_bar_candidates()`'s solid-rectangle check (fill < 0.72), so
-   the bar is never located at all -- `calibrate()` returns `ok=False` with
-   note="no scale bar found". The *geometry* stage gives up before OCR is
-   even invoked, not Tesseract.
+   the bar is often never located at all -- `calibrate()` returns `ok=False`
+   with note="no scale bar found". The *geometry* stage gives up before OCR
+   is even invoked, not Tesseract.
+
+   Since the I-beam pass was added (`_ibeam_candidates()`, for bars drawn
+   with end serifs), a merged blob can instead be recognised by its shaft,
+   so at some gaps the bar *is* located and the run stops at the OCR stage
+   with note="scale bar found but label unreadable". Which of the two notes
+   comes back depends on whether the fused glyph still reads as a shaft, so
+   the tests below pin the part that matters -- no calibration is returned
+   either way -- rather than the particular diagnostic.
 
 Both leave `nm_per_px` as `None`, which is exactly the situation
 `--nm-per-px` (CLI) / `manual_nm_per_px` (library) exists for -- this file
@@ -128,7 +136,9 @@ def test_touching_label_prevents_bar_detection(gap_px):
     cal = calibrate(_bar_and_label_image(gap_px=gap_px))
     assert not cal.ok
     assert cal.nm_per_px is None
-    assert cal.note == "no scale bar found"
+    # Never a wrong number: the run stops either at geometry or at OCR.
+    assert cal.note in ("no scale bar found",
+                        "scale bar found but label unreadable")
 
 
 # --------------------------------------------------------------------------

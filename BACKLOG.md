@@ -378,8 +378,6 @@ placeholder or no-op commits.
       before, only indirect coverage through whatever a real image's
       watershed happened to decide.
 
-When this list empties, add 2-3 new concrete, genuinely useful items here
-(not busywork) before implementing the next one.
 
 - [x] `exp_boundary_detector()` only swaps the trivial `split_touching=False`
       alternative, which is a config change, not a different segmenter. Add
@@ -586,8 +584,6 @@ When this list empties, add 2-3 new concrete, genuinely useful items here
       watershed) and runs `main()` end to end for `--splitter erosion` and
       `--compare-splitters`.
 
-When this list empties, add 2-3 new concrete, genuinely useful items here
-(not busywork) before implementing the next one.
 
 - [x] `nanometrix.contact_splitters.erosion_split` can currently only be
       selected by writing Python (`SegmentationParams(split_fn=erosion_split)`)
@@ -1240,3 +1236,17 @@ new concrete, genuinely useful ones here before implementing the next one:
       argparse's usual `action="version"`) plus a regression test, so a bug
       report or a script can identify which NanoMetrix version produced a
       given output without reading source.
+- [ ] Scale-bar calibration on real instrument status strips is still broken
+      for 97 of 114 BAM images (see README, "First contact with real
+      micrographs"). Known causes: the minimum bar width of 3% of image width
+      rejects short bars at high magnification, and the label window can still
+      catch neighbouring fields such as "Signal A". Fix against BAM, then
+      measure on LNE/CEA, which must stay untouched until then.
+- [ ] Warn when measured particles are not near-spherical. The tool reported
+      an equivalent circular diameter for nanorods (aspect ratio p90 = 3.3)
+      with no indication that the number is close to meaningless for that
+      shape.
+- [ ] Teach synth.py to draw a full-width instrument status strip carrying
+      several labelled quantities (kV, mm, um, magnification) beside the
+      scale bar, and bars drawn with end serifs. The generator's single
+      clean plate is why none of this was caught before.

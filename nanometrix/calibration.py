@@ -90,6 +90,85 @@ class Calibration:
 # bar geometry
 # --------------------------------------------------------------------------
 
+def _ibeam_candidates(
+    binary: np.ndarray, y0: int, w: int, h: int, polarity: str
+) -> list[dict]:
+    """Find scale bars drawn as an I-beam: a shaft with vertical end ticks.
+
+    The solidity test above encodes "a bar is a solid rectangle", which is
+    what a minimal renderer draws and not what microscopes draw. A real
+    instrument commonly caps its bar with serifs at each end, so a human can
+    see precisely where the measured length starts and stops. That glyph is
+    mostly empty space: a 168 x 40 px I-beam fills about 12% of its own
+    bounding box and has an aspect ratio near 4, so it fails both the
+    solidity and the aspect test and is discarded before any text is read.
+    The consequence is not a missed bar but a wrong answer, because the
+    search then settles on some other line in the image.
+
+    An I-beam is recognised by its shaft instead of its bounding box: one
+    row whose unbroken run spans nearly the whole component, thin relative
+    to that run, with the remaining mass stacked at the two ends. The
+    reported length excludes the ticks, since the drawn distance runs
+    between their inner edges.
+    """
+    out: list[dict] = []
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
+    for i in range(1, n):
+        x, y, bw, bh, area = stats[i]
+        if bw < w * 0.03 or bw > w * 0.85:
+            continue
+        if bh < 3 or bh > max(6, h * 0.06):
+            continue
+        if area >= 0.72 * bw * bh:          # solid: the pass above has it
+            continue
+        comp = labels[y:y + bh, x:x + bw] == i
+
+        # The shaft: the row carrying the longest unbroken run.
+        best_len = best_row = best_start = 0
+        for r in range(bh):
+            row = comp[r]
+            if not row.any():
+                continue
+            edges = np.flatnonzero(np.diff(np.r_[0, row.view(np.int8), 0]))
+            runs = edges[1::2] - edges[::2]
+            if runs.max() > best_len:
+                best_len = int(runs.max())
+                best_row = r
+                best_start = int(edges[::2][runs.argmax()])
+        if best_len < 0.85 * bw:
+            continue
+
+        thick = 0                            # shaft thickness
+        for r in range(bh):
+            row = comp[r]
+            if row.any():
+                edges = np.flatnonzero(np.diff(np.r_[0, row.view(np.int8), 0]))
+                if (edges[1::2] - edges[::2]).max() >= 0.8 * best_len:
+                    thick += 1
+        if thick < 1 or best_len / thick < 6:
+            continue
+        if bh < 3 * thick:                   # no ticks worth speaking of
+            continue
+
+        tick = int(comp[:, best_start].sum() > thick) and int(
+            np.median([comp[:, best_start + k].sum() > thick
+                       for k in range(max(1, bw // 40))]) * (bw // 40 or 1)
+        )
+        tick = max(tick, 1)
+        out.append({
+            "x": int(x + best_start + tick),
+            "y": int(y + best_row + y0),
+            "w": int(max(best_len - 2 * tick, 1)),
+            "h": int(thick),
+            "aspect": float(best_len / thick),
+            "fill": 1.0,
+            "polarity": polarity,
+            "cx": float(x + best_start + best_len / 2.0),
+            "cy": float(y + best_row + y0),
+        })
+    return out
+
+
 def _bar_candidates(gray: np.ndarray, search_frac: float = 0.35) -> list[dict]:
     """Find long thin horizontal blobs in the lower part of the image."""
     h, w = gray.shape
@@ -123,6 +202,20 @@ def _bar_candidates(gray: np.ndarray, search_frac: float = 0.35) -> list[dict]:
                 "polarity": polarity,
                 "cx": float(cents[i][0]), "cy": float(cents[i][1] + y0),
             })
+
+        found.extend(_ibeam_candidates(binary, y0, w, h, polarity))
+
+    # Drop frame lines. An instrument often rules a border along the edge of
+    # the image or of its status strip, and such a line is longer and more
+    # solid than any scale bar, so it wins the ranking below and the search
+    # then reads whatever text happens to lie near it. A scale bar is never
+    # drawn flush against the edge, because it has to be legible.
+    edge = 2
+    found = [
+        c for c in found
+        if c["x"] > edge and c["x"] + c["w"] < w - edge
+        and c["y"] > edge and c["y"] + c["h"] < h - edge
+    ]
 
     # Prefer long, solid, low-lying candidates.
     found.sort(
@@ -500,13 +593,28 @@ def calibrate(
         patches: list[np.ndarray] = []
         if plate is not None:
             px, py, pw, ph = plate
-            # First attempt: the entire plate with the bar painted out in
+            # Restrict the crop horizontally to a window around the bar
+            # before reading anything. An instrument's annotation plate is
+            # not a label -- it is a status line, and a real one carries
+            # several numbers that all parse as lengths: accelerating
+            # voltage in kV, working distance in mm, field width in um,
+            # magnification. Reading the whole plate returns whichever of
+            # those Tesseract happens to segment first, which is a silent
+            # wrong answer rather than a failure. The scale bar's own label
+            # is the one drawn beside the bar, because that adjacency is
+            # what makes it readable to a person, so look only there.
+            win = max(int(cand["w"] * 2.5), 180)
+            wx0 = max(px, cand["x"] + cand["w"] // 2 - win // 2)
+            wx1 = min(px + pw, cand["x"] + cand["w"] // 2 + win // 2)
+            if wx1 - wx0 < 8:                  # degenerate window
+                wx0, wx1 = px, px + pw
+            # First attempt: the windowed plate with the bar painted out in
             # plate colour. Splitting the plate just above and just below the
             # bar risks slicing through the lettering when the plate is
             # short, and a clipped digit is worse than no digit -- '5' with
             # its top row cut reads as a comma. Blanking the bar instead
             # leaves every glyph whole.
-            whole = gray[py:py + ph, px:px + pw].copy()
+            whole = gray[py:py + ph, wx0:wx1].copy()
             border = np.concatenate([whole[0, :], whole[-1, :]])
             fill = int(np.median(border))
             br0 = max(cand["y"] - py, 0)
@@ -515,9 +623,15 @@ def calibrate(
                 whole[br0:br1, :] = fill
             patches.append(whole)
             if cand["y"] - py > 6:
-                crops.append((px, py, px + pw, cand["y"] - 1))
+                crops.append((wx0, py, wx1, cand["y"] - 1))
             if (py + ph) - (cand["y"] + cand["h"]) > 6:
-                crops.append((px, cand["y"] + cand["h"] + 1, px + pw, py + ph))
+                crops.append((wx0, cand["y"] + cand["h"] + 1, wx1, py + ph))
+            # Last resort only: the full plate width. Reached when the
+            # window yielded no parseable reading at all, which is better
+            # than returning nothing, but it is the reading most likely to
+            # have come from a neighbouring field, so it votes last.
+            if pw > (wx1 - wx0):
+                crops.append((px, py, px + pw, py + ph))
         else:
             pad_x = int(max(cand["w"] * 0.30, 8))
             x0 = max(cand["x"] - pad_x, 0)
