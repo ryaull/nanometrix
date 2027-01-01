@@ -10,3 +10,5 @@ venv/
 .coverage
 .coverage.*
 htmlcov/
+
+npsize_*.csv
