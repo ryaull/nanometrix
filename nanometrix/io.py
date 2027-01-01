@@ -56,6 +56,16 @@ def load_grayscale(source: Any) -> np.ndarray:
             f"truncated ({exc})"
         ) from exc
 
+    n_frames = getattr(img, "n_frames", 1)
+    if n_frames > 1:
+        raise ValueError(
+            f"'{name}' has {n_frames} frames (a multi-page/multi-frame "
+            "image, e.g. a z-stack or multi-channel acquisition saved as "
+            "one file) -- nanometrix analyses a single 2-D micrograph, so "
+            "pick out the one frame you want first rather than silently "
+            "analysing an arbitrary one"
+        )
+
     if img.mode not in ("L", "I;16", "I"):
         img = img.convert("L")
     arr = np.asarray(img)

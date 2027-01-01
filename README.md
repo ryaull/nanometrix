@@ -478,6 +478,16 @@ triggered lazily by `Image.load()`/`np.asarray()` rather than by
 a `ValueError` naming the file, and the CLI skips a bad file in a batch
 rather than aborting the whole run.
 
+`load_grayscale` also used to silently decode only the first frame of a
+multi-page/multi-frame file (PIL exposes `n_frames` for formats like TIFF
+that support this, but never warns about the frames it didn't decode). Some
+instruments save a z-stack or multi-channel acquisition this way, so
+pointing NanoMetrix at one gave a normal-looking result for an arbitrary
+single frame with no indication a second frame -- let alone which one was
+picked -- existed. `load_grayscale` now rejects these up front with a
+`ValueError` naming the file and frame count, the same "fail clearly rather
+than guess" rule as every other unusable input above.
+
 ### Output format
 
 The CLI's combined-table flag was CSV-only; it now also writes JSON.

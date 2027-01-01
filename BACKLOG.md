@@ -1203,17 +1203,27 @@ new concrete, genuinely useful ones here before implementing the next one:
 
 ## New backlog items (found while closing out the above)
 
-- [ ] `load_grayscale` silently analyses only the first frame of a
+- [x] `load_grayscale` silently analysed only the first frame of a
       multi-page/multi-frame TIFF (confirmed directly: built a 2-frame TIFF
       with frame 0 mean 50 and frame 1 mean 200 via
       `Image.open(...).save(..., save_all=True, append_images=[...])`, and
       `load_grayscale` returned frame 0 with zero indication a second frame
       existed). Some instruments save a z-stack or multi-channel acquisition
-      this way, so a user pointing NanoMetrix at one gets a result for an
-      arbitrary single frame with no warning at all. Detect `n_frames > 1`
-      (PIL exposes this for multi-frame formats) and raise a `ValueError`
-      naming the file and frame count, the same way other unusable inputs
-      are already rejected in this module, rather than silently picking one.
+      this way, so a user pointing NanoMetrix at one got a result for an
+      arbitrary single frame with no warning at all. `load_grayscale` now
+      checks `getattr(img, "n_frames", 1)` (PIL exposes `n_frames` for
+      formats that support seeking, e.g. multi-page TIFF/GIF, and omits the
+      attribute entirely for formats like PNG that don't -- the `getattr`
+      default covers that case) right after the real decode, and raises a
+      `ValueError` naming the file and frame count when it's greater than 1,
+      the same way other unusable inputs are already rejected in this
+      module, rather than silently picking one. `tests/test_io_multiframe.py`
+      (5 new tests, full suite now 312) covers a 2-frame and a 5-frame TIFF
+      (exact frame count in the message), plus two "must not false-positive"
+      checks -- an ordinary single-page TIFF and a plain PNG (no `n_frames`
+      attribute at all) -- both still load normally. Also clean under this
+      project's own `mypy --ignore-missing-imports --follow-imports=silent`
+      check. Documented in the README's "Input validation" section.
 - [ ] `score_external.py`'s `coco_to_label_image()` already decodes COCO
       polygon and uncompressed-RLE segmentations, but refuses *compressed*
       RLE (`counts` as a string) with a clear error pointing at
