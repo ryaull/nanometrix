@@ -161,10 +161,13 @@ the environment this harness was built in — see BACKLOG.md). `--coco-json`
 (see `coco_to_label_image()` in `score_external.py`) handles a COCO
 instance-segmentation JSON's polygon or uncompressed-RLE segmentations
 directly — no one-off adapter script needed for that case. Compressed RLE
-(`counts` as a string) needs `pycocotools` to decode and isn't reimplemented
-here (not a dependency of this project); and a dataset shipping one binary
-mask file per particle, or some other bespoke format, still needs a small
-adapter script that converts it into a label image before pointing
+(`counts` as a string) decodes too, automatically, if `pycocotools` is
+installed (`pip install pycocotools`; it's an optional dependency, not in
+`requirements.txt`, imported lazily only inside the function that needs
+it) — without it, the same clear `NotImplementedError` as before names the
+package and the two encodings that work without it. A dataset shipping one
+binary mask file per particle, or some other bespoke format, still needs a
+small adapter script that converts it into a label image before pointing
 `--labels-dir` at it directly.
 
 The per-image table (and `--summary` CSV) also breaks unmatched detections

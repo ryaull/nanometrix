@@ -363,10 +363,16 @@ instead, so `score_external.py --coco-json annotations.json --labels-dir
 DIR` converts that directly via `coco_to_label_image()` -- polygon or
 uncompressed-RLE segmentations, `iscrowd` annotations skipped by default --
 no one-off adapter script needed for that case. Compressed RLE (`counts` as
-a string) needs `pycocotools` to decode and is deliberately not
-reimplemented here, since it isn't a dependency of this project; a dataset
-in some other bespoke format (one binary mask file per particle, say) still
-needs a small, dataset-specific adapter script. `python score_external.py
+a string) is pycocotools' own custom binary codec, which this project does
+not reimplement by hand; instead, `pycocotools` is imported lazily, only
+inside the one function that needs it, and is an *optional* dependency (not
+in `requirements.txt`, since nothing else here needs it) -- when it's
+installed, compressed RLE decodes automatically the same way the other two
+encodings do; when it isn't, the same clear `NotImplementedError` as before
+names the package and the two alternative encodings that need no extra
+install. A dataset in some other bespoke format (one binary mask file per
+particle, say) still needs a small, dataset-specific adapter script.
+`python score_external.py
 --self-test` proves the IoU-matching and scoring arithmetic are correct
 against this project's own synthetic generator as a stand-in fixture -- this
 is an engineering self-check, not a real-accuracy result, and the script
@@ -613,6 +619,21 @@ error) -- confirmed no `types-pytesseract`/`pytesseract-stubs` package
 exists to install, unlike `pandas`/`scipy`, which is exactly why the clean
 `nanometrix/` run above already works around it with
 `--ignore-missing-imports`.
+
+Adding `pycocotools` as an optional dependency (see "Real-micrograph
+scoring harness" below) reopened the same question: a `types-pycocotools`
+package does exist on PyPI (unlike `pytesseract`'s), so it's pinned in
+`requirements-dev.txt` too rather than left as an `import-untyped` gap.
+Its stub declares `decode()`'s argument as a private, `@type_check_only`
+`_EncodedRLE` `TypedDict` that can't be imported at runtime to annotate a
+variable with -- a plain `dict[str, Any]` built in a separate statement and
+then passed in is *not* assignable to it even with the identical shape
+(TypedDict matching is structural only for a dict literal mypy can check
+directly against the expected parameter type). `_compressed_rle_to_mask()`
+works around this by passing the dict literal straight into
+`mask_utils.decode(...)` at the call site instead of binding it to a
+variable first -- no `# type: ignore` needed, since the actual shape was
+always correct.
 
 ### Doctest examples
 

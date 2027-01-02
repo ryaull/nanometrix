@@ -1224,7 +1224,7 @@ new concrete, genuinely useful ones here before implementing the next one:
       attribute at all) -- both still load normally. Also clean under this
       project's own `mypy --ignore-missing-imports --follow-imports=silent`
       check. Documented in the README's "Input validation" section.
-- [ ] `score_external.py`'s `coco_to_label_image()` already decodes COCO
+- [x] `score_external.py`'s `coco_to_label_image()` already decodes COCO
       polygon and uncompressed-RLE segmentations, but refuses *compressed*
       RLE (`counts` as a string) with a clear error pointing at
       `pycocotools`, which the README/CONTRIBUTING.md both note is "not a
@@ -1239,6 +1239,50 @@ new concrete, genuinely useful ones here before implementing the next one:
       export using compressed RLE) works without a one-off adapter script
       the moment someone with network access to fetch it also has
       `pycocotools` installed.
+      Confirmed `pycocotools` installs cleanly here (a prebuilt manylinux
+      wheel, no compiler needed) before writing anything. Added
+      `_compressed_rle_to_mask()`, which imports `pycocotools.mask` lazily
+      inside the function (not at module load) and decodes a real
+      `{"size": ..., "counts": <str>}` segmentation; `segmentation_to_mask()`
+      now dispatches a `counts` string to it instead of raising immediately.
+      When the import fails, it re-raises the exact same
+      `NotImplementedError` (message reworded from "not installed (not a
+      dependency)" to "not installed (an optional dependency)", now that it
+      can be) as a fallback, not a regression -- pinned with the same
+      `monkeypatch.setitem(sys.modules, "pycocotools", None)` trick already
+      used in `tests/test_native_deps.py`/`test_cli_check.py` to simulate an
+      uninstalled optional dependency without uninstalling a package the
+      rest of the session needs. `pycocotools>=2.0` now in
+      `requirements-dev.txt` (not `requirements.txt` -- it stays optional
+      for actual users of this library), with a comment explaining it's
+      there so the suite exercises the real decode path, not just the
+      fallback. 4 new tests in `tests/test_score_external.py` (net +3 over
+      the one replaced; full suite now 315): decoding a `pycocotools.mask.
+      encode()`-built fixture back to the exact known mask, confirming the
+      RLE's own `size` field (not the caller's `height`/`width` arguments)
+      determines the decoded shape (mirroring the existing uncompressed-RLE
+      test's same point), and one true end-to-end test through
+      `coco_to_label_image()` mixing a compressed-RLE annotation with an
+      ordinary polygon one in the same image.
+      `mypy nanometrix/ cli.py app.py validate.py score_external.py`
+      surfaced one new real error from this change: `pycocotools`' own
+      stub types `decode()`'s argument as a private, `@type_check_only`
+      `_EncodedRLE` TypedDict that can't be imported at runtime to annotate
+      a variable with, and a plain `dict` bound to a variable first and
+      *then* passed in is not assignable to it even with the identical
+      shape. Fixed by passing the dict literal directly into
+      `mask_utils.decode(...)` at the call site (TypedDict matching is
+      structural for a literal mypy can check directly against the expected
+      parameter type) -- no `# type: ignore` needed, since the shape was
+      always correct. Also added `types-pycocotools` to
+      `requirements-dev.txt` (unlike `pytesseract`'s gap, a real stub
+      package exists for this one) so the plain, no-flags `mypy` command
+      stays fully clean rather than gaining a new `import-untyped` line;
+      confirmed it now reports only the pre-existing, already-documented
+      `pytesseract` gap. Updated the README's "Real-micrograph scoring
+      harness" and "Static typing" sections and CONTRIBUTING.md's harness
+      walkthrough to describe the new behaviour instead of the old
+      "deliberately not reimplemented" language.
 - [ ] `nanometrix/__init__.py` defines `__version__ = "1.0.0"`, but nothing
       exposes it: `cli.py --help` has no `--version`, and there's no test
       pinning CLI/package version consistency. Add a standard `--version`

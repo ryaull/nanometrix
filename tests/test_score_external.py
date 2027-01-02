@@ -21,6 +21,7 @@ estimated) and the project's own synthetic generator as a stand-in fixture
 from __future__ import annotations
 
 import json
+import sys
 
 import numpy as np
 import pytest
@@ -394,9 +395,48 @@ def test_segmentation_to_mask_dispatches_polygon_and_rle():
     )
 
 
-def test_segmentation_to_mask_compressed_rle_raises_not_implemented():
+def test_segmentation_to_mask_compressed_rle_raises_not_implemented_without_pycocotools(
+    monkeypatch,
+):
+    # Same sys.modules-to-None trick already used in tests/test_cli_check.py
+    # (simulating a missing pytesseract) and tests/test_native_deps.py
+    # (simulating a missing cv2) to simulate an uninstalled *optional*
+    # dependency without actually uninstalling a package this process (and
+    # the test below) needs.
+    monkeypatch.setitem(sys.modules, "pycocotools", None)
     with pytest.raises(NotImplementedError, match="pycocotools"):
         segmentation_to_mask({"counts": "abc123", "size": [10, 10]}, 10, 10)
+
+
+def test_segmentation_to_mask_compressed_rle_decodes_via_pycocotools():
+    # Build a real compressed-RLE segmentation the way pycocotools itself
+    # would produce one (mask.encode), not a hand-rolled string -- then
+    # decode it back through segmentation_to_mask and check it reproduces
+    # the exact mask that was encoded.
+    pycocotools_mask = pytest.importorskip("pycocotools.mask")
+    known = np.zeros((12, 9), dtype=np.uint8)
+    known[2:5, 3:7] = 1
+    rle = pycocotools_mask.encode(np.asfortranarray(known))
+    segmentation = {"size": list(rle["size"]), "counts": rle["counts"].decode("ascii")}
+    decoded = segmentation_to_mask(segmentation, height=12, width=9)
+    np.testing.assert_array_equal(decoded, known.astype(bool))
+
+
+def test_segmentation_to_mask_compressed_rle_size_overrides_args():
+    # segmentation_to_mask's height/width arguments come from the COCO
+    # image's own entry; the RLE's own "size" field is what actually
+    # determines the decoded array's shape, exactly like the
+    # uncompressed-RLE path above (test_segmentation_to_mask_dispatches_...)
+    # already relies on. Confirm the compressed path honours it too, rather
+    # than silently using the wrong shape.
+    pycocotools_mask = pytest.importorskip("pycocotools.mask")
+    known = np.zeros((5, 5), dtype=np.uint8)
+    known[1:3, 1:4] = 1
+    rle = pycocotools_mask.encode(np.asfortranarray(known))
+    segmentation = {"size": list(rle["size"]), "counts": rle["counts"].decode("ascii")}
+    decoded = segmentation_to_mask(segmentation, height=99, width=99)
+    assert decoded.shape == (5, 5)
+    np.testing.assert_array_equal(decoded, known.astype(bool))
 
 
 def test_segmentation_to_mask_unrecognised_format_raises():
@@ -461,6 +501,35 @@ def test_coco_to_label_image_overlap_later_annotation_wins():
     assert labels[1, 1] == 1   # only covered by the first square
     assert labels[4, 4] == 2   # overlap region -> later annotation wins
     assert labels[8, 8] == 2   # only covered by the second square
+
+
+def test_coco_to_label_image_with_compressed_rle_annotation():
+    # End-to-end through coco_to_label_image (not just segmentation_to_mask
+    # directly): one annotation's segmentation is a real pycocotools-encoded
+    # compressed RLE, exactly what the recommended PSDI dataset (or any
+    # other COCO export using compressed RLE) would actually provide, mixed
+    # alongside a plain polygon annotation to confirm the two encodings
+    # combine normally in one image.
+    pycocotools_mask = pytest.importorskip("pycocotools.mask")
+    width, height = 10, 10
+    rle_particle = np.zeros((height, width), dtype=np.uint8)
+    rle_particle[6:9, 6:9] = 1
+    rle = pycocotools_mask.encode(np.asfortranarray(rle_particle))
+    coco = {
+        "images": [{"id": 1, "file_name": "a.png", "width": width, "height": height}],
+        "annotations": [
+            {"id": 1, "image_id": 1,
+             "segmentation": [[0, 0, 3, 0, 3, 3, 0, 3]], "iscrowd": 0},
+            {"id": 2, "image_id": 1,
+             "segmentation": {"size": list(rle["size"]),
+                              "counts": rle["counts"].decode("ascii")},
+             "iscrowd": 0},
+        ],
+    }
+    labels = coco_to_label_image(coco, image_id=1)
+    assert labels[1, 1] == 1     # inside the polygon annotation
+    assert labels[7, 7] == 2     # inside the compressed-RLE annotation
+    assert labels[5, 5] == 0     # background, between the two
 
 
 def test_convert_coco_dataset_writes_loadable_label_images(tmp_path):

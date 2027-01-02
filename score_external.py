@@ -147,19 +147,50 @@ def _uncompressed_rle_to_mask(counts: list[int], height: int, width: int) -> np.
     return flat.reshape((width, height)).T
 
 
+def _compressed_rle_to_mask(segmentation: dict, height: int, width: int) -> np.ndarray:
+    """Decode COCO's *compressed* RLE (`counts` as pycocotools' own
+    custom-alphabet string, not a plain list of ints) via `pycocotools`,
+    imported lazily here -- not at module load -- so the rest of this
+    project works with it uninstalled; it is an optional dependency (not in
+    requirements.txt) needed only for this one segmentation encoding.
+    Raises `NotImplementedError` naming the missing package, same as before,
+    when it isn't installed.
+    """
+    try:
+        from pycocotools import mask as mask_utils
+    except ImportError as exc:
+        raise NotImplementedError(
+            "compressed COCO RLE segmentation ('counts' given as a "
+            "string) needs pycocotools to decode, which is not installed "
+            "(an optional dependency of this project, not in "
+            "requirements.txt); pip install pycocotools, or re-export this "
+            "dataset's masks as polygons or uncompressed RLE (counts as a "
+            "list of ints)"
+        ) from exc
+    size = segmentation.get("size", [height, width])
+    # The dict literal is passed directly (not via an intermediate
+    # variable) so mypy can match it structurally against pycocotools'
+    # private, unimportable `_EncodedRLE` TypedDict -- a `dict[str, Any]`
+    # bound to a separate variable first is not assignable to a TypedDict
+    # even with the identical shape.
+    return mask_utils.decode(
+        {"size": [int(size[0]), int(size[1])], "counts": segmentation["counts"]}
+    ).astype(bool)
+
+
 def segmentation_to_mask(segmentation, height: int, width: int) -> np.ndarray:
     """Turn one COCO annotation's `segmentation` field into a boolean mask.
 
-    Supports the two shapes that need no extra dependency: polygons (a list
-    of flat `[x, y, ...]` coordinate lists -- several polygons means several
-    disjoint or occluded parts of one instance, unioned together -- what
-    every manual annotation tool behind the real datasets in BACKLOG.md's
-    "Real-micrograph scoring harness" produces) and uncompressed RLE (a dict
-    with `counts` as a list of ints). COCO's *compressed* RLE (`counts` as a
-    string) is `pycocotools`' own custom binary codec, which is not a
-    dependency of this project (see requirements.txt) -- this raises with
-    that explanation instead of guessing at a hand-rolled decoder that
-    cannot be checked against real data this environment cannot download.
+    Supports polygons (a list of flat `[x, y, ...]` coordinate lists --
+    several polygons means several disjoint or occluded parts of one
+    instance, unioned together -- what every manual annotation tool behind
+    the real datasets in BACKLOG.md's "Real-micrograph scoring harness"
+    produces), uncompressed RLE (a dict with `counts` as a list of ints),
+    and compressed RLE (a dict with `counts` as a string) -- the last one
+    only when `pycocotools` is installed (see `_compressed_rle_to_mask`);
+    otherwise it raises `NotImplementedError` naming the missing package
+    instead of guessing at a hand-rolled decoder that cannot be checked
+    against real data this environment cannot download.
     """
     if isinstance(segmentation, list):
         mask = np.zeros((height, width), dtype=bool)
@@ -169,13 +200,7 @@ def segmentation_to_mask(segmentation, height: int, width: int) -> np.ndarray:
     if isinstance(segmentation, dict):
         counts = segmentation.get("counts")
         if isinstance(counts, str):
-            raise NotImplementedError(
-                "compressed COCO RLE segmentation ('counts' given as a "
-                "string) needs pycocotools to decode, which is not installed "
-                "(not a dependency of this project); install pycocotools "
-                "and decode with it, or re-export this dataset's masks as "
-                "polygons or uncompressed RLE (counts as a list of ints)"
-            )
+            return _compressed_rle_to_mask(segmentation, height, width)
         if isinstance(counts, list):
             size = segmentation.get("size", [height, width])
             return _uncompressed_rle_to_mask(counts, size[0], size[1])
